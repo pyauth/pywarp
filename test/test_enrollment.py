@@ -47,7 +47,7 @@ class TestAccountEnrollment(unittest.TestCase):
 
         first = start("first-session")
         second = start("second-session")
-        auth_data = struct.pack(">32sBI", hashlib.sha256(b"example.org").digest(), 1, 0)
+        auth_data = struct.pack(">32sBI", hashlib.sha256(b"example.org").digest(), 1, 7)
         attestation = cbor2.dumps({"fmt": "fido-u2f", "authData": auth_data, "attStmt": {}})
         original, _ = make_ec_credential(b"original")
         additional, _ = make_ec_credential(b"second")
@@ -69,6 +69,7 @@ class TestAccountEnrollment(unittest.TestCase):
                 rp.register(start("first-session"), attestation, owner.encode(), session_id="first-session")
         self.assertIs(backend.get_credential_for_user(owner, b"original"), original)
         self.assertIs(backend.get_credential_for_user(owner, b"second"), additional)
+        self.assertEqual(backend.sign_counts, {(owner, b"original"): 7, (owner, b"second"): 7})
         excluded = rp.get_registration_options(owner, session_id="first-session")["excludeCredentials"]
         assert isinstance(excluded, list)
         self.assertCountEqual(
@@ -83,9 +84,9 @@ class TestAccountEnrollment(unittest.TestCase):
         first, first_key = make_ec_credential(owner_ids[0])
         second, second_key = make_ec_credential(owner_ids[1])
         other, other_key = make_ec_credential(b"other-key")
-        backend.add_credential_for_user(owner, first)
-        backend.add_credential_for_user(owner, second)
-        backend.add_credential_for_user("other@example.org", other)
+        backend.add_credential_for_user(owner, first, sign_count=0)
+        backend.add_credential_for_user(owner, second, sign_count=0)
+        backend.add_credential_for_user("other@example.org", other, sign_count=0)
         auth_data = struct.pack(">32sBI", hashlib.sha256(b"example.org").digest(), 1, 0)
         for selected_id, selected_key in zip(owner_ids, [first_key, second_key]):
             with self.subTest(selected_id=selected_id):

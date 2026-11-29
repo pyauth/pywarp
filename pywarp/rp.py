@@ -228,7 +228,9 @@ class RelyingPartyManager:
         if credential.public_key.algorithm not in _CREDENTIAL_ALGORITHMS:
             raise VerificationError("Credential algorithm was not offered for this registration")
         backend.consume_challenge(challenge, email=account.email)
-        backend.add_credential_for_user(email=account.email, credential=credential)
+        backend.add_credential_for_user(
+            email=account.email, credential=credential, sign_count=authenticator_data.signature_counter
+        )
         return {"registered": True}
 
     # https://www.w3.org/TR/webauthn-3/#sctn-verifying-assertion
@@ -265,8 +267,9 @@ class RelyingPartyManager:
         if credential.id != raw_id:
             raise VerificationError("Credential ID does not match the stored credential")
         credential.verify(signature, auth_data.raw_auth_data + client_data_hash)
-        # signature counter check
-        backend.consume_challenge(challenge, email=account.email)
+        backend.complete_assertion(
+            challenge, email=account.email, credential=credential, sign_count=auth_data.signature_counter
+        )
         return {
             "verified": True,
             "account_id": account.email,

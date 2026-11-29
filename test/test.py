@@ -6,7 +6,6 @@ import unittest
 from datetime import datetime, timezone
 from secrets import token_bytes
 from threading import Lock
-from unittest.mock import patch
 
 import cbor2
 from cryptography.exceptions import InvalidSignature
@@ -16,7 +15,7 @@ from cryptography.hazmat.primitives.asymmetric import ec
 sys.path.insert(0, os.path.abspath(os.path.join(os.path.dirname(__file__), "..")))
 
 from pywarp import Credential, RelyingPartyManager, VerificationError  # noqa:E402
-from pywarp.backends import Challenge, ChallengeAccount, CredentialStorageBackend, DynamoBackend  # noqa:E402
+from pywarp.backends import Challenge, ChallengeAccount, CredentialStorageBackend  # noqa:E402
 from pywarp.cose import Algorithms, EC2Params, KeyTypes, Params  # noqa:E402
 
 
@@ -24,6 +23,7 @@ class MemoryBackend(CredentialStorageBackend):
     def __init__(self) -> None:
         self.credentials: dict[str, dict[bytes, Credential]] = {}
         self.user_handles: dict[str, bytes] = {}
+        self.sign_counts: dict[tuple[str, bytes], int] = {}
         self.challenges: dict[bytes, tuple[Challenge, ChallengeAccount, datetime]] = {}
         self.lock = Lock()
 
@@ -44,7 +44,7 @@ class MemoryBackend(CredentialStorageBackend):
             except KeyError:
                 raise VerificationError("Unknown credential for this account") from None
 
-    def add_credential_for_user(self, email: str, credential: Credential) -> None:
+    def add_credential_for_user(self, email: str, credential: Credential, *, sign_count: int) -> None:
         if not credential.id:
             raise VerificationError("The credential must have an ID")
         with self.lock:
@@ -52,8 +52,11 @@ class MemoryBackend(CredentialStorageBackend):
             if credential.id in credentials:
                 raise VerificationError("Credential already enrolled")
             credentials[credential.id] = credential
+            self.sign_counts[email, credential.id] = sign_count
 
-    def replace_credential_for_user(self, email: str, credential: Credential, *, expected_credential_id: bytes) -> None:
+    def replace_credential_for_user(
+        self, email: str, credential: Credential, *, expected_credential_id: bytes, sign_count: int
+    ) -> None:
         if not credential.id:
             raise VerificationError("The credential must have an ID")
         with self.lock:
@@ -62,6 +65,8 @@ class MemoryBackend(CredentialStorageBackend):
                 raise VerificationError("Unknown existing credential or duplicate replacement")
             del credentials[expected_credential_id]
             credentials[credential.id] = credential
+            del self.sign_counts[email, expected_credential_id]
+            self.sign_counts[email, credential.id] = sign_count
 
     def save_challenge(self, challenge: Challenge, *, account: ChallengeAccount, expires_at: datetime) -> None:
         with self.lock:
@@ -83,6 +88,18 @@ class MemoryBackend(CredentialStorageBackend):
         with self.lock:
             if self._account_for(challenge).email != email:
                 raise VerificationError("Invalid challenge account")
+            del self.challenges[challenge.value]
+
+    def complete_assertion(self, challenge: Challenge, *, email: str, credential: Credential, sign_count: int) -> None:
+        with self.lock:
+            if self._account_for(challenge).email != email or challenge.purpose != "authentication":
+                raise VerificationError("Invalid challenge account or purpose")
+            if not credential.id or self.credentials[email].get(credential.id) is not credential:
+                raise VerificationError("The credential changed")
+            previous = self.sign_counts[email, credential.id]
+            if (previous or sign_count) and sign_count <= previous:
+                raise VerificationError("The signature counter did not advance")
+            self.sign_counts[email, credential.id] = sign_count
             del self.challenges[challenge.value]
 
 
@@ -119,24 +136,6 @@ class TestPyWARP(unittest.TestCase):
         credential.verify(signature, data)
         with self.assertRaises(InvalidSignature):
             credential.verify(signature, b"other data")
-
-    def test_existing_dynamodb_binary_attributes(self) -> None:
-        with patch("pynamodb.models.Model.create_table"):
-            backend = DynamoBackend()
-        # DynamoDB items written by PynamoDB before 6.0 store base64-encoded bytes.
-        item = {
-            "email": {"S": "user@example.com"},
-            "registration_challenge": {"B": b"AAE="},
-            "authentication_challenge": {"B": b"AgM="},
-            "credential_id": {"B": b"BAU="},
-            "credential_public_key": {"B": b"Bgc="},
-        }
-        user = backend.UserModel.from_raw_data(item)
-        self.assertEqual(user.registration_challenge, b"\x00\x01")
-        self.assertEqual(user.authentication_challenge, b"\x02\x03")
-        self.assertEqual(user.credential_id, b"\x04\x05")
-        self.assertEqual(user.credential_public_key, b"\x06\x07")
-        self.assertEqual(user.serialize(), item)
 
 
 if __name__ == "__main__":

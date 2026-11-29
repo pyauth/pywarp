@@ -54,13 +54,22 @@ class TestWebAuthn3Vectors(unittest.TestCase):
     def setUpClass(cls) -> None:
         cls.fixtures = json.loads((Path(__file__).parent / "fixtures" / "webauthn-3.json").read_text(encoding="utf-8"))
 
+    @contextmanager
+    def check_vector_origin(self, section: str) -> Iterator[None]:
+        if section in {"16.4", "16.5"}:
+            with self.assertRaisesRegex(VerificationError, "^Unsupported WebAuthn origin$"):
+                yield
+            self.skipTest("This vector uses an unsupported WebAuthn origin")
+        else:
+            yield
+
     def test_registration(self) -> None:
         # The test CA replaces the online metadata service. Attestation and signature verification still run.
         root_cert = bytes.fromhex(self.fixtures["attestationRootCertificate"])
         metadata = {"attestationRootCertificates": [base64.b64encode(root_cert).decode("ascii")]}
         self.assertEqual([v["name"] for v in self.fixtures["vectors"]], [f"16.{n}" for n in range(2, 17)])
         for vector in self.fixtures["vectors"]:
-            with self.subTest(section=vector["name"], title=vector["title"]):
+            with self.subTest(section=vector["name"], title=vector["title"]), self.check_vector_origin(vector["name"]):
                 backend = MemoryBackend()
                 rp = RelyingPartyManager("W3C", self.fixtures["rpId"], backend)
                 registration = vector["registration"]
@@ -81,11 +90,6 @@ class TestWebAuthn3Vectors(unittest.TestCase):
                             "apple",
                         }:
                             self.skipTest(f"PyWARP does not support {fmt} attestation")
-                        if (
-                            vector["name"] in {"16.4", "16.5"}
-                            and str(exc) == "Cross-origin WebAuthn ceremonies are unsupported"
-                        ):
-                            self.skipTest(str(exc))
                         raise
                     except ValueError as exc:
                         if fmt == "fido-u2f" and lookup.called and str(exc).startswith("error parsing asn1 value"):
@@ -98,7 +102,7 @@ class TestWebAuthn3Vectors(unittest.TestCase):
 
     def test_authentication(self) -> None:
         for vector in self.fixtures["vectors"]:
-            with self.subTest(section=vector["name"], title=vector["title"]):
+            with self.subTest(section=vector["name"], title=vector["title"]), self.check_vector_origin(vector["name"]):
                 backend = MemoryBackend()
                 rp = RelyingPartyManager("W3C", self.fixtures["rpId"], backend)
                 # Section 16 specifies using the registered public key regardless of support for its attestation format.
@@ -121,13 +125,6 @@ class TestWebAuthn3Vectors(unittest.TestCase):
                         raw_id,
                         session_id=self.session,
                     )
-                except VerificationError as exc:
-                    if (
-                        vector["name"] in {"16.4", "16.5"}
-                        and str(exc) == "Cross-origin WebAuthn ceremonies are unsupported"
-                    ):
-                        self.skipTest(str(exc))
-                    raise
                 except AttributeError as exc:
                     if (
                         credential.public_key.key_type in (KeyTypes.RSA, KeyTypes.OKP)

@@ -68,7 +68,6 @@ class RelyingPartyManager:
     Use the browser's ASCII hostname (punycode for internationalized domains).
     The default expected origin is `https://<rp_id>`. To serve multiple origins or
     a non-default port, provide their serialized HTTPS origins in `expected_origins`.
-    Cross-origin frames are unsupported.
     """
 
     challenge_lifetime = timedelta(seconds=60)
@@ -105,8 +104,8 @@ class RelyingPartyManager:
         origin = client_data.get("origin")
         if not isinstance(origin, str) or origin not in self._expected_origins:
             raise VerificationError("Unexpected WebAuthn origin")
-        if client_data.get("crossOrigin", False) is not False or "topOrigin" in client_data:
-            raise VerificationError("Cross-origin WebAuthn ceremonies are unsupported")
+        if client_data.get("crossOrigin", False) is not False:
+            raise VerificationError("Unsupported WebAuthn origin")
         if auth_data.rp_id_hash != hashlib.sha256(self.rp_id.encode("ascii")).digest():
             raise VerificationError("Unexpected authenticator RP ID hash")
 

@@ -41,9 +41,8 @@ class TestRelyingPartyOrigins(unittest.TestCase):
             ("example.com", {}, "origin"),
             ("example.com", {"origin": "https://other.example.com"}, "origin"),
             ("example.com", {"origin": "https://example.com:8443"}, "origin"),
-            ("example.com", {"origin": "https://example.com", "crossOrigin": True}, "Cross-origin"),
-            ("example.com", {"origin": "https://example.com", "crossOrigin": 0}, "Cross-origin"),
-            ("example.com", {"origin": "https://example.com", "topOrigin": "https://example.com"}, "Cross-origin"),
+            ("example.com", {"origin": "https://example.com", "crossOrigin": True}, "Unsupported WebAuthn origin"),
+            ("example.com", {"origin": "https://example.com", "crossOrigin": 0}, "Unsupported WebAuthn origin"),
         ]
         for kind in ("create", "get"):
             for rp_id, fields, error in cases:

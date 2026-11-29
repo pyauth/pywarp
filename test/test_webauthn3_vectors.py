@@ -11,11 +11,12 @@ from unittest.mock import patch
 
 import cbor2
 
-from pywarp import RelyingPartyManager, VerificationError
+from pywarp import PRFInputs, PRFOutputs, PRFValues, RelyingPartyManager, VerificationError
 from pywarp.authenticators import AuthenticatorData
 from pywarp.cose import KeyTypes
 from pywarp.fido.metadata import FIDOMetadataClient
-from test import MemoryBackend
+from pywarp.util import b64url_decode, b64url_encode
+from test import MemoryBackend, make_ec_credential
 
 
 class Vector(TypedDict):
@@ -30,7 +31,23 @@ class Fixtures(TypedDict):
     rpId: str
     attestationRootCertificate: str
     vectors: list[Vector]
-    prfExamples: list[dict[str, object]]
+    prfExamples: list["PRFExample"]
+
+
+class PRFVectorInputs(TypedDict, total=False):
+    eval: dict[str, str]
+    evalByCredential: dict[str, dict[str, str]]
+
+
+class PRFExample(TypedDict, total=False):
+    name: str
+    description: str
+    inputs: PRFVectorInputs
+    resultBytes: str
+
+
+def vector_values(values: dict[str, str]) -> PRFValues:
+    return PRFValues(bytes.fromhex(values["first"]), bytes.fromhex(values["second"]) if "second" in values else None)
 
 
 @contextmanager
@@ -142,4 +159,51 @@ class TestWebAuthn3Vectors(unittest.TestCase):
         self.assertEqual(len(examples), 4)
         for example in examples:
             with self.subTest(section=example["name"], description=example["description"]):
-                self.skipTest("PyWARP has no PRF extension input or result API")
+                inputs = example["inputs"]
+                default = vector_values(inputs["eval"]) if "eval" in inputs else None
+                per_key = {b64url_decode(k): vector_values(v) for k, v in inputs.get("evalByCredential", {}).items()}
+                prf = PRFInputs(default, per_key or None)
+                backend = MemoryBackend()
+                rp = RelyingPartyManager("W3C", self.fixtures["rpId"], backend)
+                if not per_key:
+                    registration = rp.get_registration_options(self.email, session_id=self.session, prf=prf)
+                    self.assertEqual(registration["extensions"], {"loc": True, "prf": prf.as_json()})
+                    self.assertEqual(
+                        PRFOutputs.from_client_extensions({"prf": {"enabled": True}}, registration=True),
+                        PRFOutputs(enabled=True),
+                    )
+                credential_id = next(iter(per_key), b"vector-key")
+                backend.add_credential_for_user(self.email, make_ec_credential(credential_id)[0])
+                assertion = rp.get_authentication_options(self.email, session_id=self.session, prf=prf)
+                expected: dict[str, object] = {}
+                if "eval" in inputs:
+                    expected["eval"] = {k: b64url_encode(bytes.fromhex(v)) for k, v in inputs["eval"].items()}
+                if "evalByCredential" in inputs:
+                    expected["evalByCredential"] = {
+                        key: {k: b64url_encode(bytes.fromhex(v)) for k, v in values.items()}
+                        for key, values in inputs["evalByCredential"].items()
+                    }
+                self.assertEqual(json.loads(json.dumps(assertion))["extensions"]["prf"], expected)
+                self.assertEqual(PRFOutputs.from_client_extensions({"prf": {}}, registration=False), PRFOutputs())
+                for selected in [default, *per_key.values()]:
+                    if selected is None:
+                        continue
+                    first = bytes.fromhex(example.get("resultBytes", "ab" * 32))
+                    second = (
+                        None if selected.second is None else first if selected.first == selected.second else bytes(32)
+                    )
+                    values = PRFValues(first, second)
+                    output = PRFOutputs.from_client_extensions(
+                        {"prf": {"results": values.as_json()}}, registration=False
+                    )
+                    self.assertEqual(output, PRFOutputs(results=values))
+
+    def test_prf_checks_credential_scope_and_result_size(self) -> None:
+        request = PRFInputs(eval_by_credential={b"id": PRFValues(b"")})
+        with self.assertRaises(ValueError):
+            request.as_json()
+        with self.assertRaises(ValueError):
+            request.as_json(allowed_ids=[b"other"])
+        self.assertIsNone(PRFOutputs.from_client_extensions({}, registration=False))
+        with self.assertRaises(VerificationError):
+            PRFOutputs.from_client_extensions({"prf": {"results": {"first": "YQ"}}}, registration=False)

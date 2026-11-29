@@ -148,12 +148,7 @@ Please report bugs, issues, feature requests, etc. on `GitHub <https://github.co
 
 License
 -------
-Licensed under the terms of the `Apache License, Version 2.0 <http://www.apache.org/licenses/LICENSE-2.0>`_.
-
-.. image:: https://github.com/pyauth/pywarp/actions/workflows/ci.yml/badge.svg
-        :target: https://github.com/pyauth/pywarp/actions/workflows/ci.yml
-        :alt: GitHub Actions CI
-.. image:: https://img.shields.io/pypi/v/pywarp.svg
-        :target: https://pypi.org/project/pywarp/
-.. image:: https://img.shields.io/pypi/l/pywarp.svg
-        :target: https://pypi.org/project/pywarp/
+Copyright 2019-2026, Andrey Kislyuk and PyWARP contributors. Licensed under the terms of the
+`Apache License, Version 2.0 <http://www.apache.org/licenses/LICENSE-2.0>`_. Distribution of attribution information,
+LICENSE and NOTICE files with source copies of this package and derivative works is **REQUIRED** as specified by the
+Apache License.

@@ -16,9 +16,9 @@ class TestRelyingPartyOrigins(unittest.TestCase):
     def setUp(self) -> None:
         self.backend = Mock(spec=CredentialStorageBackend)
         self.backend.get_challenge_account.return_value = ChallengeAccount(
-            "user@example.com", frozenset({b"credential"}), b"user@example.com"
+            "user@example.com", frozenset({b"credential"}), b"opaque handle"
         )
-        self.backend.get_user_handle.return_value = b"user@example.com"
+        self.backend.get_user_handle.return_value = b"opaque handle"
         self.backend.get_credential_ids_for_user.return_value = [b"credential"]
         self.backend.get_credential_for_user.return_value = Mock(spec=Credential, id=b"credential")
         self.rp = RelyingPartyManager("Example", "example.com", self.backend)

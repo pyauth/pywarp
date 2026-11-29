@@ -139,6 +139,8 @@ class RelyingPartyManager:
         challenge = Challenge.for_session(secrets.token_bytes(self.challenge_size), session_id, "registration")
         backend = self._require_storage_backend()
         user_handle = backend.get_user_handle(email)
+        if not isinstance(user_handle, bytes) or not 1 <= len(user_handle) <= 64 or user_handle == email.encode():
+            raise VerificationError("Enrollment requires an opaque user handle of 1 to 64 bytes")
 
         options: dict[str, object] = {
             "challenge": b64url_encode(challenge.value),

@@ -81,11 +81,24 @@ class TestAssertionIdentity(unittest.TestCase):
                 self.auth_data,
                 client_data,
                 b"",
-                self.account.encode(),
+                self.backend.get_user_handle(self.account),
                 self.credential_id,
                 self.account.encode(),
                 session_id=self.session,
             )
+
+    def test_new_handles_are_stable_opaque_and_bounded(self) -> None:
+        handle = self.backend.get_user_handle(self.account)
+        self.assertEqual(handle, self.backend.get_user_handle(self.account))
+        self.assertNotEqual(handle, self.account.encode())
+        self.assertNotEqual(handle, self.backend.get_user_handle("other@example.com"))
+        for invalid in (b"", b"x" * 65, self.account.encode()):
+            with (
+                self.subTest(invalid=invalid),
+                patch.object(self.backend, "get_user_handle", return_value=invalid),
+                self.assertRaises(VerificationError),
+            ):
+                self.rp.get_registration_options(self.account, session_id=self.session)
 
     def test_either_issued_credential_can_authenticate(self) -> None:
         sibling, sibling_key = make_ec_credential(b"sibling")

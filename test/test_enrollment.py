@@ -10,7 +10,7 @@ from cryptography.hazmat.primitives import hashes
 from cryptography.hazmat.primitives.asymmetric import ec
 
 from pywarp import Credential, RelyingPartyManager, VerificationError
-from pywarp.util import b64_encode, b64url_encode
+from pywarp.util import b64url_encode
 from test import MemoryBackend, make_ec_credential
 
 
@@ -52,7 +52,9 @@ class TestAccountEnrollment(unittest.TestCase):
         self.assertIs(backend.get_credential_for_user(owner, b"second"), additional)
         excluded = rp.get_registration_options(owner, session_id="first-session")["excludeCredentials"]
         assert isinstance(excluded, list)
-        self.assertCountEqual(excluded, [{"type": "public-key", "id": b64_encode(i)} for i in (b"original", b"second")])
+        self.assertCountEqual(
+            excluded, [{"type": "public-key", "id": b64url_encode(i)} for i in (b"original", b"second")]
+        )
 
     def test_authentication_uses_the_selected_key_for_the_challenge_account(self) -> None:
         owner = "owner@example.org"
@@ -71,7 +73,7 @@ class TestAccountEnrollment(unittest.TestCase):
                 options = rp.get_authentication_options(owner, session_id="session")
                 allowed = options["allowCredentials"]
                 assert isinstance(allowed, list)
-                self.assertCountEqual(allowed, [{"type": "public-key", "id": b64_encode(i)} for i in owner_ids])
+                self.assertCountEqual(allowed, [{"type": "public-key", "id": b64url_encode(i)} for i in owner_ids])
                 challenge = options["challenge"]
                 assert isinstance(challenge, bytes)
                 client_data = json.dumps(

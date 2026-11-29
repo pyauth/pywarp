@@ -12,7 +12,7 @@ from cryptography.hazmat.primitives.asymmetric import ec
 
 from pywarp import RelyingPartyManager, VerificationError, VerifiedAssertion
 from pywarp.backends import Challenge, ChallengeAccount, DynamoBackend
-from pywarp.util import b64url_encode
+from pywarp.util import b64url_decode, b64url_encode
 from test import MemoryBackend, make_ec_credential
 
 
@@ -36,7 +36,7 @@ class TestAssertionIdentity(unittest.TestCase):
         allowed = options["allowCredentials"]
         assert isinstance(allowed, list)
         self.assertCountEqual(
-            [base64.b64decode(item["id"]) for item in allowed], self.backend.get_credential_ids_for_user(self.account)
+            [b64url_decode(item["id"]) for item in allowed], self.backend.get_credential_ids_for_user(self.account)
         )
         return json.dumps(
             {"type": "webauthn.get", "origin": "https://" + self.rp_id, "challenge": b64url_encode(challenge)}
@@ -61,7 +61,7 @@ class TestAssertionIdentity(unittest.TestCase):
                 registration = self.rp.get_registration_options(self.account, session_id=self.session)
                 user = registration["user"]
                 assert isinstance(user, dict)
-                self.assertEqual(base64.b64decode(user["id"]), b"account-handle")
+                self.assertEqual(b64url_decode(user["id"]), b"account-handle")
                 client_data = self.issue()
                 result = self.authenticate(client_data, self.credential_id, self.private_key, handle)
                 self.assertEqual(

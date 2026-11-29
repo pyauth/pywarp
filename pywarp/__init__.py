@@ -1,6 +1,6 @@
 # mypy: implicit-reexport
 """
-See https://www.w3.org/TR/webauthn/#api
+See https://www.w3.org/TR/webauthn-3/#sctn-api
 """
 
 from .attestation import FIDOU2FAttestationStatement

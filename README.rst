@@ -1,7 +1,7 @@
 PyWARP: Python Web Authentication Relying Party library
 =======================================================
 
-**PyWARP** is an implementation of the W3C `WebAuthn <https://www.w3.org/TR/webauthn/>`_ standard's Relying Party
+**PyWARP** is an implementation of the W3C `WebAuthn <https://www.w3.org/TR/webauthn-3/>`_ standard's Relying Party
 component in Python. The WebAuthn standard is used to provide advanced authentication security for two-factor,
 multifactor and passwordless authentication models through the use of dedicated hardware security keys and biometric
 devices such as `Yubico YubiKey <https://www.yubico.com/>`_,
@@ -25,7 +25,7 @@ the browser (user agent) to use WebAuthn APIs to authenticate its users.
 To see an example of PyWARP in action, check the ``examples`` directory. Two demos are included: an
 `AWS Chalice <https://github.com/aws/chalice>`_ app and a `Flask <https://github.com/pallets/flask>`_ app.
 
-In addition to reading the `WebAuthn standard <https://www.w3.org/TR/webauthn/>`_, we recommend that implementers read
+In addition to reading the `WebAuthn standard <https://www.w3.org/TR/webauthn-3/>`_, we recommend that implementers read
 the `OWASP Authentication Cheat Sheet <https://www.owasp.org/index.php/Authentication_Cheat_Sheet>`_ and
 `NIST SP 800-63-3: Digital Authentication Guideline <https://pages.nist.gov/800-63-3/>`_ for a high level overview of
 authentication best practices.
@@ -56,14 +56,14 @@ Synopsis
     # Get options for navigator.credentials.create() - pass these to your frontend when registering a user
     opts = rp.get_registration_options(email=str)
 
-    # Run the protocol in https://www.w3.org/TR/webauthn/#registering-a-new-credential,
+    # Run the protocol in https://www.w3.org/TR/webauthn-3/#sctn-registering-a-new-credential,
     # then call the credential storage backend to store the credential public key.
     rp.register(attestation_object=bytes, client_data_json=bytes, email=bytes)
 
     # Get options for navigator.credentials.get() - pass these to your frontend when logging in a user
     opts = rp.get_authentication_options(email=str)
 
-    # Run the protocol in https://www.w3.org/TR/webauthn/#verifying-assertion,
+    # Run the protocol in https://www.w3.org/TR/webauthn-3/#sctn-verifying-assertion,
     # calling the credential storage backend to retrieve the credential public key.
     # If no exception is raised, proceed with user login.
     rp.verify(authenticator_data=bytes, client_data_json=bytes, signature=bytes, user_handle=bytes, raw_id=bytes,

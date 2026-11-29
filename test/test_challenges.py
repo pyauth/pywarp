@@ -27,7 +27,7 @@ class TestChallenges(unittest.TestCase):
         self.credential = Mock(spec=Credential)
         self.credential.id = b"credential"
         self.credential.public_key = Mock(algorithm=-7)
-        self.backend.add_credential_for_user(self.email, self.credential)
+        self.backend.add_credential_for_user(self.email, self.credential, sign_count=0)
 
     def registration_challenge(self) -> bytes:
         options = self.rp.get_registration_options(self.email, session_id=self.session)
@@ -107,7 +107,7 @@ class TestChallenges(unittest.TestCase):
         results = [attempt.exception() for attempt in attempts]
         self.assertEqual(results.count(None), 1)
         self.assertEqual(sum(isinstance(result, VerificationError) for result in results), 1)
-        save.assert_called_once_with(email=self.email, credential=self.credential)
+        save.assert_called_once_with(email=self.email, credential=self.credential, sign_count=0)
 
     def test_dynamodb_atomic_conditions(self) -> None:
         with patch("pynamodb.models.Model.create_table"):

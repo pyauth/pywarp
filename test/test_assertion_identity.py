@@ -27,7 +27,7 @@ class TestAssertionIdentity(unittest.TestCase):
         self.backend = MemoryBackend()
         self.rp = RelyingPartyManager("Example", self.rp_id, self.backend)
         credential, self.private_key = make_ec_credential(self.credential_id)
-        self.backend.add_credential_for_user(self.account, credential)
+        self.backend.add_credential_for_user(self.account, credential, sign_count=0)
 
     def issue(self) -> bytes:
         options = self.rp.get_authentication_options(self.account, session_id=self.session)
@@ -100,9 +100,23 @@ class TestAssertionIdentity(unittest.TestCase):
             ):
                 self.rp.get_registration_options(self.account, session_id=self.session)
 
+    def test_counter_is_checked_only_after_signature_verification(self) -> None:
+        for counter in (0, 0, 3, 5):
+            self.auth_data = self.auth_data[:-4] + counter.to_bytes(4, "big")
+            result = self.authenticate(self.issue(), self.credential_id, self.private_key)
+            self.assertTrue(result["verified"])
+        for counter in (0, 4, 5):
+            self.auth_data = self.auth_data[:-4] + counter.to_bytes(4, "big")
+            with self.subTest(counter=counter), self.assertRaisesRegex(VerificationError, "counter"):
+                self.authenticate(self.issue(), self.credential_id, self.private_key)
+        self.auth_data = self.auth_data[:-4] + (9).to_bytes(4, "big")
+        with self.assertRaises(InvalidSignature):
+            self.rp.verify(self.auth_data, self.issue(), b"", None, self.credential_id, session_id=self.session)
+        self.assertEqual(self.backend.sign_counts[self.account, self.credential_id], 5)
+
     def test_either_issued_credential_can_authenticate(self) -> None:
         sibling, sibling_key = make_ec_credential(b"sibling")
-        self.backend.add_credential_for_user(self.account, sibling)
+        self.backend.add_credential_for_user(self.account, sibling, sign_count=0)
         for raw_id, key in ((self.credential_id, self.private_key), (b"sibling", sibling_key)):
             with self.subTest(raw_id=raw_id):
                 result = self.authenticate(self.issue(), raw_id, key)
@@ -130,10 +144,12 @@ class TestAssertionIdentity(unittest.TestCase):
 
     def test_sibling_remains_usable_after_credential_replacement(self) -> None:
         sibling, sibling_key = make_ec_credential(b"sibling")
-        self.backend.add_credential_for_user(self.account, sibling)
+        self.backend.add_credential_for_user(self.account, sibling, sign_count=0)
         client_data = self.issue()
         replacement, _ = make_ec_credential(b"replacement")
-        self.backend.replace_credential_for_user(self.account, replacement, expected_credential_id=self.credential_id)
+        self.backend.replace_credential_for_user(
+            self.account, replacement, expected_credential_id=self.credential_id, sign_count=0
+        )
         for raw_id in (self.credential_id, b"replacement"):
             with self.subTest(raw_id=raw_id), self.assertRaises(VerificationError):
                 self.rp.verify(self.auth_data, client_data, b"", None, raw_id, session_id=self.session)
@@ -142,10 +158,10 @@ class TestAssertionIdentity(unittest.TestCase):
 
     def test_reject_credentials_outside_the_issued_account_snapshot(self) -> None:
         foreign, _ = make_ec_credential(b"foreign")
-        self.backend.add_credential_for_user("other@example.com", foreign)
+        self.backend.add_credential_for_user("other@example.com", foreign, sign_count=0)
         client_data = self.issue()
         added_later, _ = make_ec_credential(b"added later")
-        self.backend.add_credential_for_user(self.account, added_later)
+        self.backend.add_credential_for_user(self.account, added_later, sign_count=0)
         for raw_id in (b"foreign", b"added later"):
             with self.subTest(raw_id=raw_id), self.assertRaisesRegex(VerificationError, "issued challenge"):
                 self.rp.verify(self.auth_data, client_data, b"", None, raw_id, session_id=self.session)
@@ -172,20 +188,19 @@ class TestAssertionIdentity(unittest.TestCase):
     def test_dynamodb_preserves_issued_credentials(self) -> None:
         with patch("pynamodb.models.Model.create_table"):
             backend = DynamoBackend()
-        challenge = Challenge.for_session(bytes(32), self.session, "authentication")
-        account = ChallengeAccount(self.account, frozenset({self.credential_id, b"\x00other"}), b"opaque handle")
-        with patch.object(backend.ChallengeModel, "save", autospec=True) as save:
-            backend.save_challenge(
-                challenge, account=account, expires_at=datetime.now(timezone.utc) + timedelta(minutes=1)
-            )
-        saved = save.call_args.args[0]
-        serialized = saved.serialize()
-        self.assertEqual(set(serialized["credential_ids"]["BS"]), account.credential_ids)
-        stored = backend.ChallengeModel.from_raw_data(serialized)
-        with patch.object(backend.ChallengeModel, "get", return_value=stored):
-            self.assertEqual(backend.get_challenge_account(challenge), account)
-        del serialized["credential_ids"]
-        serialized["credential_id"] = {"B": self.credential_id}
-        legacy = backend.ChallengeModel.from_raw_data(serialized)
-        with patch.object(backend.ChallengeModel, "get", return_value=legacy):
-            self.assertEqual(backend.get_challenge_account(challenge).credential_ids, frozenset({self.credential_id}))
+        for ids in (frozenset(), frozenset({self.credential_id, b"other"})):
+            with self.subTest(ids=ids):
+                challenge = Challenge.for_session(bytes(32), self.session, "authentication" if ids else "registration")
+                account = ChallengeAccount(self.account, ids, b"opaque handle")
+                with patch.object(backend.ChallengeModel, "save", autospec=True) as save:
+                    backend.save_challenge(
+                        challenge, account=account, expires_at=datetime.now(timezone.utc) + timedelta(minutes=1)
+                    )
+                serialized = save.call_args.args[0].serialize()
+                if ids:
+                    self.assertEqual(set(serialized["credential_ids"]["BS"]), ids)
+                else:
+                    self.assertNotIn("credential_ids", serialized)
+                stored = backend.ChallengeModel.from_raw_data(serialized)
+                with patch.object(backend.ChallengeModel, "get", return_value=stored):
+                    self.assertEqual(backend.get_challenge_account(challenge), account)

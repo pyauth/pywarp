@@ -120,12 +120,13 @@ class TestWebAuthn3Vectors(unittest.TestCase):
                 rp = RelyingPartyManager("W3C", self.fixtures["rpId"], backend)
                 # Section 16 specifies using the registered public key regardless of support for its attestation format.
                 attestation = cbor2.loads(bytes.fromhex(vector["registration"]["attestationObject"]))
-                credential = AuthenticatorData(attestation["authData"]).credential
+                registration_data = AuthenticatorData(attestation["authData"])
+                credential = registration_data.credential
                 if credential is None:
                     self.fail("Missing attested credential")
                 raw_id = bytes.fromhex(vector["credentialId"])
                 self.assertEqual(credential.id, raw_id)
-                backend.add_credential_for_user(self.email, credential)
+                backend.add_credential_for_user(self.email, credential, sign_count=registration_data.signature_counter)
                 authentication = vector["authentication"]
                 with published_challenge(rp, authentication["challenge"]):
                     rp.get_authentication_options(self.email, session_id=self.session)
@@ -161,7 +162,7 @@ class TestWebAuthn3Vectors(unittest.TestCase):
                         PRFOutputs(enabled=True),
                     )
                 credential_id = next(iter(per_key), b"vector-key")
-                backend.add_credential_for_user(self.email, make_ec_credential(credential_id)[0])
+                backend.add_credential_for_user(self.email, make_ec_credential(credential_id)[0], sign_count=0)
                 assertion = rp.get_authentication_options(self.email, session_id=self.session, prf=prf)
                 expected: dict[str, object] = {}
                 if "eval" in inputs:

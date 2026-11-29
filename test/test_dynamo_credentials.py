@@ -1,4 +1,3 @@
-import base64
 import unittest
 from unittest.mock import call, patch
 
@@ -6,43 +5,42 @@ from pynamodb.exceptions import UpdateError, VerboseClientError
 from pynamodb.expressions.operand import Path
 
 from pywarp import Credential, VerificationError
-from pywarp.backends import DynamoBackend
+from pywarp.backends import Challenge, DynamoBackend
 from test import make_ec_credential
 
 
 class TestDynamoCredentials(unittest.TestCase):
     email = "owner@example.org"
-    legacy_id = b"old"
+    first_id = b"first"
     sibling_id = b"sibling"
 
     def setUp(self) -> None:
-        self.legacy_key = bytes(make_ec_credential(self.legacy_id)[0].public_key)
+        self.first_key = bytes(make_ec_credential(self.first_id)[0].public_key)
         self.sibling_key = bytes(make_ec_credential(self.sibling_id)[0].public_key)
         with patch("pynamodb.models.Model.create_table"):
             self.backend = DynamoBackend()
         self.model = self.backend.UserModel
-        self.legacy_row = self.model.from_raw_data(
+        self.row = self.model.from_raw_data(
             {
                 "email": {"S": self.email},
-                "credential_id": {"B": base64.b64encode(self.legacy_id)},
-                "credential_public_key": {"B": base64.b64encode(self.legacy_key)},
+                "credentials": {
+                    "M": {
+                        self.first_id.hex(): {"M": {"public_key": {"B": self.first_key}, "sign_count": {"N": "4"}}},
+                        self.sibling_id.hex(): {"M": {"public_key": {"B": self.sibling_key}, "sign_count": {"N": "7"}}},
+                    }
+                },
             }
         )
 
-    def test_account_scoped_legacy_and_multi_key_lookup(self) -> None:
-        with patch.object(self.model, "get", return_value=self.legacy_row) as read:
-            self.assertEqual(self.backend.get_credential_ids_for_user(self.email), [self.legacy_id])
-            self.assertEqual(bytes(self.backend.get_credential_by_email(self.email).public_key), self.legacy_key)
-            self.legacy_row.credential_keys = {self.sibling_id.hex(): self.sibling_key}
+    def test_account_scoped_multi_key_lookup(self) -> None:
+        with patch.object(self.model, "get", return_value=self.row) as read:
             self.assertCountEqual(
-                self.backend.get_credential_ids_for_user(self.email), [self.legacy_id, self.sibling_id]
+                self.backend.get_credential_ids_for_user(self.email), [self.first_id, self.sibling_id]
             )
-            for credential_id, key in ((self.legacy_id, self.legacy_key), (self.sibling_id, self.sibling_key)):
+            for credential_id, key in ((self.first_id, self.first_key), (self.sibling_id, self.sibling_key)):
                 credential = self.backend.get_credential_for_user(self.email, credential_id)
                 self.assertEqual(credential.id, credential_id)
                 self.assertEqual(bytes(credential.public_key), key)
-            with self.assertRaisesRegex(VerificationError, "get_credential_for_user"):
-                self.backend.get_credential_by_email(self.email)
             with self.assertRaises(VerificationError):
                 self.backend.get_credential_for_user(self.email, b"missing")
             self.assertTrue(
@@ -57,54 +55,39 @@ class TestDynamoCredentials(unittest.TestCase):
 
     def test_add_sets_only_one_map_entry(self) -> None:
         credential = Credential(self.sibling_id, self.sibling_key)
-        keys = self.model.credential_keys
-        entry = Path(keys)[self.sibling_id.hex()]
+        credentials = self.model.credentials
+        entry = Path(credentials)[self.sibling_id.hex()]
         with patch.object(self.model, "update") as update:
-            self.backend.add_credential_for_user(self.email, credential)
+            self.backend.add_credential_for_user(self.email, credential, sign_count=7)
         initialize, append = update.call_args_list
-        self.assertEqual(str(initialize.kwargs["actions"]), str([keys.set(keys | {})]))
-        self.assertEqual(append.kwargs["actions"], [entry.set(self.sibling_key)])
-        self.assertIn(str(entry.does_not_exist()), str(append.kwargs["condition"]))
-        self.assertIn(str(self.model.credential_id != self.sibling_id), str(append.kwargs["condition"]))
+        self.assertEqual(str(initialize.kwargs["actions"]), str([credentials.set(credentials | {})]))
+        self.assertEqual(append.kwargs["actions"], [entry.set({"public_key": self.sibling_key, "sign_count": 7})])
+        self.assertEqual(str(append.kwargs["condition"]), str(entry.does_not_exist()))
 
     def test_replace_checks_source_and_destination_in_one_write(self) -> None:
-        new_id = b"new"
-        replacement = Credential(new_id, self.sibling_key)
-        keys = Path(self.model.credential_keys)
-        self.legacy_row.credential_keys = {self.sibling_id.hex(): self.sibling_key}
-        with (
-            patch.object(self.model, "get", return_value=self.legacy_row),
-            patch.object(self.model, "update") as update,
-        ):
-            self.backend.replace_credential_for_user(self.email, replacement, expected_credential_id=self.legacy_id)
+        replacement = Credential(b"new", self.sibling_key)
+        credentials = Path(self.model.credentials)
+        source = credentials[self.sibling_id.hex()]
+        destination = credentials[b"new".hex()]
+        with patch.object(self.model, "update") as update:
+            self.backend.replace_credential_for_user(
+                self.email, replacement, expected_credential_id=self.sibling_id, sign_count=2
+            )
+            update.assert_called_once()
             self.assertEqual(
                 update.call_args.kwargs["actions"],
-                [
-                    self.model.credential_id.set(new_id),
-                    self.model.credential_public_key.set(self.sibling_key),
-                ],
+                [destination.set({"public_key": self.sibling_key, "sign_count": 2}), source.remove()],
             )
-            self.assertIn(str(self.model.credential_id == self.legacy_id), str(update.call_args.kwargs["condition"]))
-            self.assertIn(str(keys[new_id.hex()].does_not_exist()), str(update.call_args.kwargs["condition"]))
-
-            self.backend.replace_credential_for_user(self.email, replacement, expected_credential_id=self.sibling_id)
             self.assertEqual(
-                update.call_args.kwargs["actions"],
-                [
-                    keys[new_id.hex()].set(self.sibling_key),
-                    keys[self.sibling_id.hex()].remove(),
-                ],
+                str(update.call_args.kwargs["condition"]), str(destination.does_not_exist() & source.exists())
             )
-            self.assertIn(str(keys[self.sibling_id.hex()].exists()), str(update.call_args.kwargs["condition"]))
-            self.assertIn(str(keys[new_id.hex()].does_not_exist()), str(update.call_args.kwargs["condition"]))
-            self.assertIn(str(self.model.credential_id != new_id), str(update.call_args.kwargs["condition"]))
-
-            conflict = UpdateError(
+            update.side_effect = UpdateError(
                 cause=VerboseClientError({"Error": {"Code": "ConditionalCheckFailedException"}}, "UpdateItem")
             )
-            update.side_effect = conflict
             with self.assertRaises(VerificationError):
-                self.backend.replace_credential_for_user(self.email, replacement, expected_credential_id=b"missing")
+                self.backend.replace_credential_for_user(
+                    self.email, replacement, expected_credential_id=b"missing", sign_count=2
+                )
 
     def test_get_user_handle_uses_the_winning_conditional_update(self) -> None:
         user = self.model(self.email)
@@ -121,3 +104,25 @@ class TestDynamoCredentials(unittest.TestCase):
             self.assertEqual(self.backend.get_user_handle(self.email), stored)
             self.assertEqual(self.backend.get_user_handle(self.email), stored)
             update.assert_called_once()
+
+    def test_assertion_commits_counter_and_consumption_together(self) -> None:
+        attempt = Challenge.for_session(bytes(32), "session", "authentication")
+        credential = Credential(self.sibling_id, self.sibling_key)
+        connection = self.model._get_connection().connection
+        with patch.object(connection, "transact_write_items", return_value={}) as commit:
+            self.backend.complete_assertion(attempt, email=self.email, credential=credential, sign_count=12)
+        args = commit.call_args.kwargs
+        (advance,) = args["update_items"]
+        self.assertEqual(advance["TableName"], "pywarp-users")
+        self.assertIn("<", advance["ConditionExpression"])
+        self.assertEqual(
+            set(advance["ExpressionAttributeNames"].values()),
+            {"credentials", self.sibling_id.hex(), "public_key", "sign_count"},
+        )
+        self.assertIn({"B": self.sibling_key}, advance["ExpressionAttributeValues"].values())
+        self.assertIn({"N": "12"}, advance["ExpressionAttributeValues"].values())
+        (delete,) = args["delete_items"]
+        self.assertEqual(delete["TableName"], "pywarp-challenges")
+        self.assertEqual(
+            set(delete["ExpressionAttributeNames"].values()), {"purpose", "email", "session_binding", "expires_at"}
+        )

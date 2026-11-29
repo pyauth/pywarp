@@ -98,6 +98,15 @@ class TestAssertionIdentity(unittest.TestCase):
                 result = self.authenticate(self.issue(), raw_id, key)
                 self.assertEqual(result["credential_id"], b64url_encode(raw_id).rstrip("="))
 
+    def test_client_data_uses_utf8_and_signs_the_original_bytes(self) -> None:
+        import codecs
+
+        data = self.issue()
+        for encoding in ("utf-16", "utf-32"):
+            with self.subTest(encoding=encoding), self.assertRaises(VerificationError):
+                self.authenticate(data.decode().encode(encoding), self.credential_id, self.private_key)
+        self.assertTrue(self.authenticate(codecs.BOM_UTF8 + data, self.credential_id, self.private_key)["verified"])
+
     def test_sibling_remains_usable_after_credential_replacement(self) -> None:
         sibling, sibling_key = make_ec_credential(b"sibling")
         self.backend.add_credential_for_user(self.account, sibling)

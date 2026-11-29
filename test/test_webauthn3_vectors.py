@@ -110,7 +110,6 @@ class TestWebAuthn3Vectors(unittest.TestCase):
                     )
                 except VerificationError as exc:
                     if str(exc) == "Unsupported attestation format" and fmt in {
-                        "tpm",
                         "android-key",
                         "apple",
                     }:

@@ -15,6 +15,7 @@ from .backends import Challenge, ChallengeAccount, CredentialStorageBackend
 from .cose import Algorithms
 from .exceptions import VerificationError
 from .prf import PRFInputs
+from .tpm import verify_tpm_attestation
 from .trust import CertificateTrust
 from .util import b64url_decode, b64url_encode
 
@@ -257,6 +258,17 @@ class RelyingPartyManager:
                 authenticator_data, rp_id_hash=authenticator_data.rp_id_hash, client_data_hash=client_data_hash
             )
             credential = attestation.credential
+        elif fmt == "tpm":
+            trust = self._attestation_trust.get("tpm")
+            if trust is None or authenticator_data.credential is None:
+                raise VerificationError("Configure trusted certificates for TPM attestation")
+            chain = verify_tpm_attestation(
+                authenticator_attestation_response["attStmt"],
+                auth_data=authenticator_data,
+                client_data_hash=client_data_hash,
+            )
+            trust.verify(chain)
+            credential = authenticator_data.credential
         else:
             raise VerificationError("Unsupported attestation format")
         if credential.public_key.algorithm not in _CREDENTIAL_ALGORITHMS:

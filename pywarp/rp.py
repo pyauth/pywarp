@@ -9,7 +9,7 @@ from urllib.parse import urlsplit
 
 import cbor2
 
-from .attestation import FIDOU2FAttestationStatement
+from .attestation import FIDOU2FAttestationStatement, verify_packed
 from .authenticators import AuthenticatorData
 from .backends import Challenge, ChallengeAccount, CredentialStorageBackend
 from .cose import Algorithms
@@ -94,11 +94,13 @@ class RelyingPartyManager:
         expected_origins: Collection[str] | None = None,
         attestation_trust: Mapping[str, CertificateTrust] | None = None,
         allow_none_attestation: bool = False,
+        allow_self_attestation: bool = False,
     ) -> None:
         self.storage_backend = credential_storage_backend
         self.rp_name = rp_name
         self._attestation_trust = dict(attestation_trust or {})
         self._allow_none_attestation = allow_none_attestation
+        self._allow_self_attestation = allow_self_attestation
         self._rp_id = _ascii_hostname(rp_id)
         origins = (f"https://{self.rp_id}",) if expected_origins is None else expected_origins
         self._expected_origins = frozenset(origins)
@@ -238,6 +240,14 @@ class RelyingPartyManager:
             if authenticator_attestation_response["attStmt"] != {} or authenticator_data.credential is None:
                 raise VerificationError("Invalid none attestation")
             credential = authenticator_data.credential
+        elif fmt == "packed":
+            credential = verify_packed(
+                authenticator_attestation_response["attStmt"],
+                auth_data=authenticator_data,
+                client_data_hash=client_data_hash,
+                allow_self=self._allow_self_attestation,
+                trust=self._attestation_trust.get("packed"),
+            )
         elif fmt == "fido-u2f":
             trust = self._attestation_trust.get("fido-u2f")
             if trust is None:

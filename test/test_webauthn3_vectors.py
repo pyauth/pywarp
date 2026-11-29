@@ -78,6 +78,7 @@ class TestWebAuthn3Vectors(unittest.TestCase):
             credential_storage_backend=backend,
             attestation_trust=trust,
             allow_none_attestation=True,
+            allow_self_attestation=True,
         )
 
     @contextmanager
@@ -109,7 +110,6 @@ class TestWebAuthn3Vectors(unittest.TestCase):
                     )
                 except VerificationError as exc:
                     if str(exc) == "Unsupported attestation format" and fmt in {
-                        "packed",
                         "tpm",
                         "android-key",
                         "apple",

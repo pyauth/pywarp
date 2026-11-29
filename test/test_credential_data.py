@@ -4,6 +4,7 @@ import unittest
 import cbor2
 
 from pywarp.authenticators import AuthenticatorData
+from pywarp.credentials import CredentialPublicKey
 from pywarp.exceptions import VerificationError
 from test import make_ec_credential
 
@@ -35,3 +36,10 @@ class TestAttestedCredentialData(unittest.TestCase):
         for suffix in (b"", cbor2.dumps([]), cbor2.dumps({}) + b"extra"):
             with self.subTest(suffix=suffix), self.assertRaises(VerificationError):
                 AuthenticatorData(prefix + suffix)
+
+    def test_ec_algorithm_controls_curve_and_accepted_key_parameters(self) -> None:
+        credential, _ = make_ec_credential(b"first")
+        cose = cbor2.loads(bytes(credential.public_key))
+        for invalid in (cose | {3: -35}, cose | {-3: True}, cose | {-4: b"private"}, cose | {2: b"key-id"}):
+            with self.subTest(labels=invalid.keys()), self.assertRaises(VerificationError):
+                CredentialPublicKey(cbor2.dumps(invalid))

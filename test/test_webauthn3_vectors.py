@@ -13,7 +13,6 @@ import cbor2
 
 from pywarp import PRFInputs, PRFOutputs, PRFValues, RelyingPartyManager, VerificationError
 from pywarp.authenticators import AuthenticatorData
-from pywarp.cose import KeyTypes
 from pywarp.fido.metadata import FIDOMetadataClient
 from pywarp.util import b64url_decode, b64url_encode
 from test import MemoryBackend, make_ec_credential
@@ -130,25 +129,14 @@ class TestWebAuthn3Vectors(unittest.TestCase):
                 authentication = vector["authentication"]
                 with published_challenge(rp, authentication["challenge"]):
                     rp.get_authentication_options(self.email, session_id=self.session)
-                try:
-                    result = rp.verify(
-                        bytes.fromhex(authentication["authenticatorData"]),
-                        bytes.fromhex(authentication["clientDataJSON"]),
-                        bytes.fromhex(authentication["signature"]),
-                        None,
-                        raw_id,
-                        session_id=self.session,
-                    )
-                except AttributeError as exc:
-                    if (
-                        credential.public_key.key_type in (KeyTypes.RSA, KeyTypes.OKP)
-                        and exc.obj is credential.public_key
-                        and exc.name == "ec_id"
-                    ):
-                        self.skipTest(
-                            f"Credential.verify does not support COSE algorithm {credential.public_key.algorithm}"
-                        )
-                    raise
+                result = rp.verify(
+                    bytes.fromhex(authentication["authenticatorData"]),
+                    bytes.fromhex(authentication["clientDataJSON"]),
+                    bytes.fromhex(authentication["signature"]),
+                    None,
+                    raw_id,
+                    session_id=self.session,
+                )
                 self.assertTrue(result["verified"])
                 self.assertEqual(result["account_id"], self.email)
                 self.assertEqual(result["credential_id"], base64.urlsafe_b64encode(raw_id).decode().rstrip("="))

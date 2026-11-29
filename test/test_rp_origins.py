@@ -85,9 +85,22 @@ class TestRelyingPartyOrigins(unittest.TestCase):
             setattr(self.rp, "rp_id", None)
 
     def test_invalid_configuration(self) -> None:
-        for rp_id in ("", "https://example.com", "example.com:443", "*.example.com"):
+        for rp_id in ("", "https://example.com", "example.com:443", "*.example.com", "faß.de", "a" * 64 + ".com"):
             with self.subTest(rp_id=rp_id), self.assertRaises(ValueError):
                 RelyingPartyManager("Example", rp_id)
-        for origins in ([], ["http://example.com"], ["https://a@example.com"], ["https://example.com/path"]):
+        for origins in (
+            [],
+            ["http://example.com"],
+            ["https://a@example.com"],
+            ["https://example.com/path"],
+            ["https://faß.de"],
+        ):
             with self.subTest(origins=origins), self.assertRaises(ValueError):
                 RelyingPartyManager("Example", "example.com", expected_origins=origins)
+
+    def test_internationalized_rp_uses_browser_ascii_name(self) -> None:
+        self.rp = RelyingPartyManager("Example", "XN--FA-HIA.DE", self.backend)
+        self.assertEqual(self.rp.rp_id, "xn--fa-hia.de")
+        self.assertTrue(self.ceremony("get", "xn--fa-hia.de", origin="https://xn--fa-hia.de")["verified"])
+        with self.assertRaises(VerificationError):
+            self.ceremony("get", "xn--fa-hia.de", origin="https://fass.de")

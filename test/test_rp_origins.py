@@ -15,7 +15,8 @@ class TestRelyingPartyOrigins(unittest.TestCase):
     def setUp(self) -> None:
         self.backend = Mock(spec=CredentialStorageBackend)
         self.backend.get_challenge_account.return_value = "user@example.com"
-        self.backend.get_credential_by_email.return_value = Mock(spec=Credential, id=b"credential")
+        self.backend.get_credential_ids_for_user.return_value = [b"credential"]
+        self.backend.get_credential_for_user.return_value = Mock(spec=Credential, id=b"credential")
         self.rp = RelyingPartyManager("Example", "example.com", self.backend)
 
     def ceremony(self, kind: str, rp_id: str, **client_fields: object) -> dict[str, bool]:
@@ -47,8 +48,8 @@ class TestRelyingPartyOrigins(unittest.TestCase):
                     self.assertRaisesRegex(VerificationError, error),
                 ):
                     self.ceremony(kind, rp_id, **fields)
-        self.backend.save_credential_for_user.assert_not_called()
-        self.backend.get_credential_by_email.assert_not_called()
+        self.backend.add_credential_for_user.assert_not_called()
+        self.backend.get_credential_for_user.assert_not_called()
 
     def test_configured_origins_and_rp_id(self) -> None:
         origins = {"https://login.example.com", "https://accounts.example.com:8443"}

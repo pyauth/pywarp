@@ -14,19 +14,21 @@ from pywarp.util import b64url_encode
 class TestRelyingPartyOrigins(unittest.TestCase):
     def setUp(self) -> None:
         self.backend = Mock(spec=CredentialStorageBackend)
-        self.backend.get_challenge_for_user.return_value = b"challenge"
+        self.backend.get_challenge_account.return_value = "user@example.com"
         self.backend.get_credential_by_email.return_value = Mock(spec=Credential, id=b"credential")
         self.rp = RelyingPartyManager("Example", "example.com", self.backend)
 
     def ceremony(self, kind: str, rp_id: str, **client_fields: object) -> dict[str, bool]:
         client_data = json.dumps(
-            {"type": f"webauthn.{kind}", "challenge": b64url_encode(b"challenge"), **client_fields}
+            {"type": f"webauthn.{kind}", "challenge": b64url_encode(bytes(32)), **client_fields}
         ).encode()
         auth_data = struct.pack(">32sBI", hashlib.sha256(rp_id.encode()).digest(), 1, 0)
         if kind == "create":
             attestation = cbor2.dumps({"fmt": "fido-u2f", "authData": auth_data, "attStmt": {}})
-            return self.rp.register(client_data, attestation, b"user@example.com")
-        return self.rp.verify(auth_data, client_data, b"signature", None, b"credential", b"user@example.com")
+            return self.rp.register(client_data, attestation, b"user@example.com", session_id="session")
+        return self.rp.verify(
+            auth_data, client_data, b"signature", None, b"credential", b"user@example.com", session_id="session"
+        )
 
     def test_both_ceremonies_reject_untrusted_contexts(self) -> None:
         cases: list[tuple[str, dict[str, object], str]] = [
@@ -62,9 +64,12 @@ class TestRelyingPartyOrigins(unittest.TestCase):
         with self.assertRaisesRegex(VerificationError, "origin"):
             self.ceremony("get", "example.com", origin="https://example.com")
         self.assertEqual(
-            self.rp.get_registration_options("user@example.com")["rp"], {"id": "example.com", "name": "Example"}
+            self.rp.get_registration_options("user@example.com", session_id="session")["rp"],
+            {"id": "example.com", "name": "Example"},
         )
-        self.assertEqual(self.rp.get_authentication_options("user@example.com")["rpId"], "example.com")
+        self.assertEqual(
+            self.rp.get_authentication_options("user@example.com", session_id="session")["rpId"], "example.com"
+        )
 
     def test_default_origin(self) -> None:
         self.assertEqual(self.ceremony("get", "example.com", origin="https://example.com"), {"verified": True})

@@ -107,6 +107,14 @@ class TestAssertionIdentity(unittest.TestCase):
                 self.authenticate(data.decode().encode(encoding), self.credential_id, self.private_key)
         self.assertTrue(self.authenticate(codecs.BOM_UTF8 + data, self.credential_id, self.private_key)["verified"])
 
+    def test_challenge_uses_unpadded_base64url(self) -> None:
+        data = self.issue()
+        fields = json.loads(data)
+        fields["challenge"] += "="
+        with self.assertRaisesRegex(VerificationError, "challenge encoding"):
+            self.authenticate(json.dumps(fields).encode(), self.credential_id, self.private_key)
+        self.assertTrue(self.authenticate(data, self.credential_id, self.private_key)["verified"])
+
     def test_sibling_remains_usable_after_credential_replacement(self) -> None:
         sibling, sibling_key = make_ec_credential(b"sibling")
         self.backend.add_credential_for_user(self.account, sibling)

@@ -12,7 +12,7 @@ from pynamodb.exceptions import DeleteError, VerboseClientError
 
 from pywarp import Credential, RelyingPartyManager, VerificationError
 from pywarp.backends import Challenge, ChallengeAccount, DynamoBackend
-from pywarp.util import b64url_encode
+from pywarp.util import b64url_decode, b64url_encode
 from test import MemoryBackend
 
 
@@ -32,7 +32,7 @@ class TestChallenges(unittest.TestCase):
         options = self.rp.get_registration_options(self.email, session_id=self.session)
         challenge = options["challenge"]
         assert isinstance(challenge, str)
-        return base64.b64decode(challenge)
+        return b64url_decode(challenge)
 
     def authentication_challenge(self) -> bytes:
         options = self.rp.get_authentication_options(self.email, session_id=self.session)

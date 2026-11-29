@@ -10,7 +10,7 @@ from unittest.mock import Mock, patch
 import cbor2
 from pynamodb.exceptions import DeleteError, VerboseClientError
 
-from pywarp import Credential, RelyingPartyManager, VerificationError
+from pywarp import CertificateTrust, Credential, RelyingPartyManager, VerificationError
 from pywarp.backends import Challenge, ChallengeAccount, DynamoBackend
 from pywarp.util import b64url_decode, b64url_encode
 from test import MemoryBackend
@@ -23,7 +23,12 @@ class TestChallenges(unittest.TestCase):
 
     def setUp(self) -> None:
         self.backend = MemoryBackend()
-        self.rp = RelyingPartyManager("test", rp_id="example.com", credential_storage_backend=self.backend)
+        self.rp = RelyingPartyManager(
+            "test",
+            rp_id="example.com",
+            credential_storage_backend=self.backend,
+            attestation_trust={"fido-u2f": CertificateTrust(())},
+        )
         self.credential = Mock(spec=Credential)
         self.credential.id = b"credential"
         self.credential.public_key = Mock(algorithm=-7)

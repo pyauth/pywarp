@@ -3,19 +3,19 @@ from typing import TypedDict
 
 from cryptography import x509
 from cryptography.hazmat.primitives import hashes
-from cryptography.hazmat.primitives.asymmetric import ec, padding, rsa
+from cryptography.hazmat.primitives.asymmetric import ec
 
 from .authenticators import AuthenticatorData
 from .cose import Algorithms, KeyTypes
 from .credentials import Credential
 from .exceptions import VerificationError
-from .fido.metadata import FIDOMetadataClient
+from .trust import CertificateTrust
 
 
 @dataclass(frozen=True)
 class ValidatedAttestation:
     type: str
-    trust_path: str
+    trust_path: tuple[x509.Certificate, ...]
     credential: Credential
 
 
@@ -33,10 +33,17 @@ class TPMAttestationStatement(AttestationStatement):
         raise NotImplementedError()
 
 
-class FIDOU2FAttestationStatement(AttestationStatement, FIDOMetadataClient):
-    def __init__(self, att_stmt: _U2FStatement) -> None:
+class FIDOU2FAttestationStatement(AttestationStatement):
+    def __init__(self, att_stmt: _U2FStatement, *, trust: CertificateTrust) -> None:
         self.att_stmt = att_stmt
-        if len(self.att_stmt["x5c"]) != 1:
+        self.trust = trust
+        if (
+            set(att_stmt) != {"x5c", "sig"}
+            or not isinstance(att_stmt["x5c"], list)
+            or len(att_stmt["x5c"]) != 1
+            or not isinstance(att_stmt["x5c"][0], bytes)
+            or not isinstance(att_stmt["sig"], bytes)
+        ):
             raise VerificationError("U2F attestation requires a single certificate")
         der_cert = att_stmt["x5c"][0]
         self.att_cert = x509.load_der_x509_certificate(der_cert)
@@ -61,24 +68,5 @@ class FIDOU2FAttestationStatement(AttestationStatement, FIDOMetadataClient):
         public_key_u2f = b"\x04" + credential.public_key.x + credential.public_key.y
         verification_data = b"\x00" + rp_id_hash + client_data_hash + credential.id + public_key_u2f
         self.cert_public_key.verify(self.signature, verification_data, ec.ECDSA(hashes.SHA256()))
-        key_id = x509.SubjectKeyIdentifier.from_public_key(self.cert_public_key).digest.hex()
-        att_root_cert_chain = self.metadata_for_key_id(key_id)["attestationRootCertificates"]
-
-        # TODO: implement full cert chain validation
-        # See https://cryptography.io/en/latest/x509/reference/#cryptography.x509.Certificate.tbs_certificate_bytes
-        # See https://github.com/pyca/cryptography/issues/2381
-        # See https://github.com/wbond/certvalidator
-        if len(att_root_cert_chain) != 1:
-            raise VerificationError("Expected a single attestation root certificate")
-        att_root_cert = x509.load_der_x509_certificate(att_root_cert_chain[0].encode())
-        root_public_key = att_root_cert.public_key()
-        signature_hash_algorithm = self.att_cert.signature_hash_algorithm
-        if not isinstance(root_public_key, rsa.RSAPublicKey) or signature_hash_algorithm is None:
-            raise VerificationError("Expected an RSA-signed attestation certificate")
-        root_public_key.verify(
-            self.att_cert.signature,
-            self.att_cert.tbs_certificate_bytes,
-            padding.PKCS1v15(),
-            signature_hash_algorithm,
-        )
-        return self.validated_attestation(type="Basic", trust_path="x5c", credential=credential)
+        chain = self.trust.verify([self.att_cert])
+        return self.validated_attestation(type="Basic", trust_path=tuple(chain), credential=credential)

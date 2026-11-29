@@ -9,7 +9,7 @@ from cryptography.exceptions import InvalidSignature
 from cryptography.hazmat.primitives import hashes
 from cryptography.hazmat.primitives.asymmetric import ec
 
-from pywarp import Credential, RelyingPartyManager, VerificationError
+from pywarp import CertificateTrust, Credential, RelyingPartyManager, VerificationError
 from pywarp.util import b64url_encode
 from test import MemoryBackend, make_ec_credential
 
@@ -19,7 +19,12 @@ class TestAccountEnrollment(unittest.TestCase):
     def test_unoffered_credential_algorithm_is_rejected(self) -> None:
         backend = MemoryBackend()
         email = "owner@example.org"
-        rp = RelyingPartyManager("Site", rp_id="example.org", credential_storage_backend=backend)
+        rp = RelyingPartyManager(
+            "Site",
+            rp_id="example.org",
+            credential_storage_backend=backend,
+            attestation_trust={"fido-u2f": CertificateTrust(())},
+        )
         options = rp.get_registration_options(email, session_id="session")
         self.assertEqual(options["pubKeyCredParams"], [{"type": "public-key", "alg": -35}])
         client_data = json.dumps(
@@ -37,7 +42,12 @@ class TestAccountEnrollment(unittest.TestCase):
     def test_overlapping_enrollments_preserve_each_credential(self) -> None:
         backend = MemoryBackend()
         owner = "owner@example.org"
-        rp = RelyingPartyManager("Site", rp_id="example.org", credential_storage_backend=backend)
+        rp = RelyingPartyManager(
+            "Site",
+            rp_id="example.org",
+            credential_storage_backend=backend,
+            attestation_trust={"fido-u2f": CertificateTrust(())},
+        )
 
         def start(session: str) -> bytes:
             options = rp.get_registration_options(owner, session_id=session)
@@ -69,7 +79,10 @@ class TestAccountEnrollment(unittest.TestCase):
             )
             with self.assertRaises(VerificationError):
                 rp.register(
-                    start("first-session"), attestation_object=attestation, email=owner, session_id="first-session"
+                    start("first-session"),
+                    attestation_object=attestation,
+                    email=owner,
+                    session_id="first-session",
                 )
         self.assertIs(backend.get_credential_for_user(owner, credential_id=b"original"), original)
         self.assertIs(backend.get_credential_for_user(owner, credential_id=b"second"), additional)

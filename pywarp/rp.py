@@ -14,6 +14,7 @@ from .authenticators import AuthenticatorData
 from .backends import Challenge, ChallengeAccount, CredentialStorageBackend
 from .cose import Algorithms
 from .exceptions import VerificationError
+from .prf import PRFInputs
 from .util import b64url_decode, b64url_encode
 
 
@@ -129,7 +130,13 @@ class RelyingPartyManager:
         return self.storage_backend
 
     def get_registration_options(
-        self, email: str, display_name: str | None = None, icon: str | None = None, *, session_id: str
+        self,
+        email: str,
+        display_name: str | None = None,
+        icon: str | None = None,
+        *,
+        session_id: str,
+        prf: PRFInputs | None = None,
     ) -> dict[str, object]:
         """Get the options for registering a credential for the given email."""
         challenge = Challenge.for_session(secrets.token_bytes(self.challenge_size), session_id, "registration")
@@ -156,7 +163,7 @@ class RelyingPartyManager:
             "timeout": int(self.challenge_lifetime.total_seconds() * 1000),
             "excludeCredentials": _credential_descriptors(backend.get_credential_ids_for_user(email)),
             "attestation": "direct",
-            "extensions": {"loc": True},
+            "extensions": {"loc": True} if prf is None else {"loc": True, "prf": prf.as_json()},
         }
 
         backend.save_challenge(
@@ -167,7 +174,7 @@ class RelyingPartyManager:
         return options
 
     def get_authentication_options(
-        self, email: str, *, session_id: str, json_compatible: bool = False
+        self, email: str, *, session_id: str, json_compatible: bool = False, prf: PRFInputs | None = None
     ) -> dict[str, object]:
         """Set json_compatible=True for PublicKeyCredential.parseRequestOptionsFromJSON()."""
         backend = self._require_storage_backend()
@@ -182,6 +189,8 @@ class RelyingPartyManager:
             "timeout": int(self.challenge_lifetime.total_seconds() * 1000),
             "allowCredentials": _credential_descriptors(credential_ids),
         }
+        if prf is not None:
+            options["extensions"] = {"prf": prf.as_json(allowed_ids=credential_ids)}
 
         backend.save_challenge(
             challenge,

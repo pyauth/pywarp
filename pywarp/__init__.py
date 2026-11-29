@@ -6,4 +6,5 @@ See https://www.w3.org/TR/webauthn-3/#sctn-api
 from .attestation import FIDOU2FAttestationStatement
 from .credentials import Credential
 from .exceptions import VerificationError
+from .prf import PRFInputs, PRFOutputs, PRFValues
 from .rp import RelyingPartyManager, VerifiedAssertion

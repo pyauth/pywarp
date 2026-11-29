@@ -8,7 +8,7 @@ from unittest.mock import Mock, patch
 import cbor2
 
 from pywarp import FIDOU2FAttestationStatement, RelyingPartyManager, VerificationError
-from pywarp.backends import Challenge, CredentialStorageBackend
+from pywarp.backends import Challenge, ChallengeAccount, CredentialStorageBackend
 from pywarp.fido.metadata import FIDOMetadataClient
 from pywarp.util import b64url_encode
 
@@ -20,21 +20,22 @@ class TestVerification(unittest.TestCase):
         manager = RelyingPartyManager("Example", rp_id=rp_id, credential_storage_backend=backend)
         challenge = bytes(range(32))
 
-        def lookup(attempt: Challenge) -> str:
+        def lookup(attempt: Challenge) -> ChallengeAccount:
             if attempt.value != challenge:
                 raise VerificationError("Unknown challenge")
-            return "user@example.com"
+            return ChallengeAccount("user@example.com", frozenset({b"id"}), b"user@example.com")
 
         backend.get_challenge_account.side_effect = lookup
+        backend.get_user_handle.return_value = b"user@example.com"
         rp_hash = hashlib.sha256(rp_id.encode()).digest()
         email = b"user@example.com"
         for ceremony in ("webauthn.create", "webauthn.get"):
-            for field, value in (
-                ("type", "other"),
-                ("challenge", b64url_encode(bytes(32))),
-                ("challenge", 123),
-                ("origin", "https://another.example"),
-                ("user_present", False),
+            for field, value, error in (
+                ("type", "other", "Expected a"),
+                ("challenge", b64url_encode(bytes(32)), "Unknown challenge"),
+                ("challenge", 123, "Missing or invalid ceremony challenge"),
+                ("origin", "https://another.example", "Unexpected WebAuthn origin"),
+                ("user_present", False, "requires user presence"),
             ):
                 with self.subTest(ceremony=ceremony, field=field, value=value):
                     fields: dict[str, object] = {
@@ -46,7 +47,7 @@ class TestVerification(unittest.TestCase):
                         fields[field] = value
                     auth_data = struct.pack(">32sBI", rp_hash, int(field != "user_present"), 0)
                     client_data = json.dumps(fields).encode()
-                    with self.assertRaises(VerificationError):
+                    with self.assertRaisesRegex(VerificationError, error):
                         if ceremony == "webauthn.create":
                             attestation = cbor2.dumps({"fmt": "fido-u2f", "authData": auth_data})
                             manager.register(client_data, attestation, email, session_id="session")

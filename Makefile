@@ -1,6 +1,7 @@
 lint:
 	ruff check .
-	python -m mypy --check-untyped-defs pywarp
+	ruff format --check .
+	python -m mypy
 
 test: lint
 	python -m coverage run --branch --source=pywarp ./test/test.py -v

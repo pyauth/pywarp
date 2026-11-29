@@ -130,11 +130,6 @@ class AttestationStatement:
     validated_attestation = ValidatedAttestation
 
 
-class TPMAttestationStatement(AttestationStatement):
-    def __init__(self) -> None:
-        raise NotImplementedError()
-
-
 class FIDOU2FAttestationStatement(AttestationStatement):
     def __init__(self, att_stmt: _U2FStatement, *, trust: CertificateTrust) -> None:
         self.att_stmt = att_stmt

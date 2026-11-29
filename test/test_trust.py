@@ -1,7 +1,7 @@
 import base64
 import unittest
 from datetime import datetime, timedelta, timezone
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 import jwt
 from cryptography import x509
@@ -55,10 +55,61 @@ class TestCertificateTrust(unittest.TestCase):
         token = jwt.encode(payload, key, algorithm="ES256", headers={"x5c": chain})
         with patch("pywarp.fido.metadata.requests.get") as get:
             get.return_value.content = token.encode()
-            trusted = FIDOMetadataClient(CertificateTrust((root[0],)))
+            check_signer = Mock(return_value=True)
+            trusted = FIDOMetadataClient(CertificateTrust((root[0],)), check_signer_status=check_signer)
             self.assertEqual(trusted.metadata_for_key_id("id"), {"attestationRootCertificates": []})
+            check_signer.assert_called_once_with(signer, issuer=root[0])
+            check_signer.return_value = False
+            with self.assertRaisesRegex(VerificationError, "signer status"):
+                FIDOMetadataClient(CertificateTrust((root[0],)), check_signer_status=check_signer).metadata_toc
+            check_signer.return_value = True
             with self.assertRaises(VerificationError):
-                FIDOMetadataClient(CertificateTrust((other,))).metadata_toc
+                FIDOMetadataClient(CertificateTrust((other,)), check_signer_status=check_signer).metadata_toc
+
+    def test_metadata_signing_keys_from_same_origin_or_configuration(self) -> None:
+        root = make_certificate("MDS root", ca=True)
+        signer, key = make_certificate("MDS signer", ca=False, issuer=root)
+        blob_url = "https://mds.example.org/"
+        chain_url = blob_url + "signer.pem"
+        payload = {
+            "entries": [],
+            "no": 1,
+            "nextUpdate": (datetime.now(timezone.utc).date() + timedelta(days=1)).isoformat(),
+        }
+        certificate_response = Mock(status_code=200, content=signer.public_bytes(serialization.Encoding.PEM))
+
+        def blob(headers: dict[str, object]) -> Mock:
+            token = jwt.encode(payload, key, algorithm="ES256", headers=headers)
+            return Mock(url=blob_url, content=token.encode())
+
+        trust = CertificateTrust((root[0],))
+        check = Mock(return_value=True)
+        with patch("pywarp.fido.metadata.requests.get") as get:
+            # A same-origin x5u takes precedence over x5c.
+            get.side_effect = [blob({"x5u": chain_url, "x5c": []}), certificate_response]
+            self.assertEqual(FIDOMetadataClient(trust, check_signer_status=check).metadata_toc["no"], 1)
+            get.assert_called_with(chain_url, timeout=10, allow_redirects=False)
+            check.assert_called_once_with(signer, issuer=root[0])
+            for url in (
+                "https://other.example.org/chain",
+                "http://mds.example.org/chain",
+                "https://mds.example.org:444/chain",
+            ):
+                get.reset_mock()
+                get.side_effect = [blob({"x5u": url})]
+                with self.subTest(url=url), self.assertRaisesRegex(VerificationError, "origin"):
+                    FIDOMetadataClient(trust, check_signer_status=check).metadata_toc
+                get.assert_called_once()
+            get.side_effect = [blob({"x5u": chain_url}), Mock(status_code=302)]
+            with self.assertRaisesRegex(VerificationError, "did not return"):
+                FIDOMetadataClient(trust, check_signer_status=check).metadata_toc
+            direct, direct_key = make_certificate("Configured signer", ca=False)
+            token = jwt.encode(payload, direct_key, algorithm="ES256").encode()
+            get.side_effect = [Mock(url=blob_url, content=token)]
+            self.assertEqual(
+                FIDOMetadataClient(CertificateTrust((root[0], direct)), check_signer_status=check).metadata_toc["no"], 1
+            )
+            check.assert_called_with(direct, issuer=direct)
 
     def test_chain_building_and_status(self) -> None:
         root = make_certificate("Root", ca=True)

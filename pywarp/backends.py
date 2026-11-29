@@ -31,7 +31,7 @@ class Challenge:
 @dataclass(frozen=True)
 class ChallengeAccount:
     email: str
-    credential_id: bytes | None = None
+    credential_ids: frozenset[bytes] = frozenset()
     user_handle: bytes | None = None
 
 
@@ -100,6 +100,8 @@ class DynamoBackend(CredentialStorageBackend):
             session_binding = pynamodb.attributes.BinaryAttribute(legacy_encoding=False)
             purpose = pynamodb.attributes.UnicodeAttribute()
             email = pynamodb.attributes.UnicodeAttribute()
+            credential_ids = pynamodb.attributes.BinarySetAttribute(legacy_encoding=False)
+            # Read challenges that were issued before multiple credentials were supported.
             credential_id = pynamodb.attributes.BinaryAttribute(null=True, legacy_encoding=False)
             user_handle = pynamodb.attributes.BinaryAttribute(null=True, legacy_encoding=False)
             expires_at = pynamodb.attributes.TTLAttribute()
@@ -152,7 +154,7 @@ class DynamoBackend(CredentialStorageBackend):
             session_binding=challenge.session_binding,
             purpose=challenge.purpose,
             email=account.email,
-            credential_id=account.credential_id,
+            credential_ids=set(account.credential_ids),
             user_handle=account.user_handle,
             expires_at=expires_at,
         ).save(condition=self.ChallengeModel.value.does_not_exist())
@@ -168,7 +170,10 @@ class DynamoBackend(CredentialStorageBackend):
             or record.expires_at <= datetime.now(timezone.utc)
         ):
             raise VerificationError("Invalid or expired challenge")
-        return ChallengeAccount(record.email, record.credential_id, record.user_handle)
+        credential_ids = record.credential_ids
+        if credential_ids is None:
+            credential_ids = {record.credential_id} if record.credential_id else set()
+        return ChallengeAccount(record.email, frozenset(credential_ids), record.user_handle)
 
     def consume_challenge(self, challenge: Challenge, *, email: str) -> None:
         from pynamodb.exceptions import DeleteError

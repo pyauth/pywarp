@@ -16,10 +16,11 @@ class TestRelyingPartyOrigins(unittest.TestCase):
     def setUp(self) -> None:
         self.backend = Mock(spec=CredentialStorageBackend)
         self.backend.get_challenge_account.return_value = ChallengeAccount(
-            "user@example.com", b"credential", b"user@example.com"
+            "user@example.com", frozenset({b"credential"}), b"user@example.com"
         )
         self.backend.get_user_handle.return_value = b"user@example.com"
-        self.backend.get_credential_by_email.return_value = Mock(spec=Credential, id=b"credential")
+        self.backend.get_credential_ids_for_user.return_value = [b"credential"]
+        self.backend.get_credential_for_user.return_value = Mock(spec=Credential, id=b"credential")
         self.rp = RelyingPartyManager(
             "Example", "example.com", self.backend, account_resolver=lambda session: "user@example.com"
         )
@@ -54,7 +55,7 @@ class TestRelyingPartyOrigins(unittest.TestCase):
                 ):
                     self.ceremony(kind, rp_id, **fields)
         self.backend.add_credential_for_user.assert_not_called()
-        self.backend.get_credential_by_email.assert_not_called()
+        self.backend.get_credential_for_user.assert_not_called()
 
     def test_configured_origins_and_rp_id(self) -> None:
         origins = {"https://login.example.com", "https://accounts.example.com:8443"}

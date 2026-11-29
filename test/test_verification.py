@@ -28,7 +28,7 @@ class TestVerification(unittest.TestCase):
         def lookup(attempt: Challenge) -> ChallengeAccount:
             if attempt.value != challenge:
                 raise VerificationError("Unknown challenge")
-            return ChallengeAccount("user@example.com", b"id", b"user@example.com")
+            return ChallengeAccount("user@example.com", frozenset({b"id"}), b"user@example.com")
 
         backend.get_challenge_account.side_effect = lookup
         backend.get_user_handle.return_value = b"user@example.com"
@@ -59,7 +59,7 @@ class TestVerification(unittest.TestCase):
                         else:
                             manager.verify(auth_data, client_data, b"", None, b"id", email, session_id="session")
                     backend.add_credential_for_user.assert_not_called()
-                    backend.get_credential_by_email.assert_not_called()
+                    backend.get_credential_for_user.assert_not_called()
 
     def test_u2f_certificate_count(self) -> None:
         for certificates in ([], [b"one", b"two"]):

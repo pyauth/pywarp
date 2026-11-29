@@ -149,21 +149,21 @@ class RelyingPartyManager:
 
     def get_authentication_options(self, email: str, *, session_id: str) -> dict[str, object]:
         backend = self._require_storage_backend()
-        credential = backend.get_credential_by_email(email)
-        if not credential.id:
-            raise TypeError("The stored credential is missing its ID")
+        credential_ids = backend.get_credential_ids_for_user(email)
+        if not credential_ids or not all(credential_ids):
+            raise VerificationError("No usable credentials for this account")
         challenge = Challenge.for_session(secrets.token_bytes(32), session_id, "authentication")
 
         options: dict[str, object] = {
             "challenge": challenge.value,
             "rpId": self.rp_id,
             "timeout": int(self.challenge_lifetime.total_seconds() * 1000),
-            "allowCredentials": [{"type": "public-key", "id": b64_encode(credential.id)}],
+            "allowCredentials": _credential_descriptors(credential_ids),
         }
 
         backend.save_challenge(
             challenge,
-            account=ChallengeAccount(email, credential.id, backend.get_user_handle(email)),
+            account=ChallengeAccount(email, frozenset(credential_ids), backend.get_user_handle(email)),
             expires_at=datetime.now(timezone.utc) + self.challenge_lifetime,
         )
         return options
@@ -223,7 +223,7 @@ class RelyingPartyManager:
         account = backend.get_challenge_account(challenge)
         if email is not None and email != account.email.encode():
             raise VerificationError("Challenge belongs to another account")
-        if not raw_id or raw_id != account.credential_id:
+        if not raw_id or raw_id not in account.credential_ids:
             raise VerificationError("Credential ID does not match the issued challenge")
         if account.user_handle is None or account.user_handle != backend.get_user_handle(account.email):
             raise VerificationError("The account user handle has changed")
@@ -233,7 +233,7 @@ class RelyingPartyManager:
         self._verify_rp_binding(client_data, auth_data)
         if not auth_data.user_present:
             raise VerificationError("Authentication requires user presence")
-        credential = backend.get_credential_by_email(account.email)
+        credential = backend.get_credential_for_user(account.email, raw_id)
         if credential.id is None or credential.id != raw_id:
             raise VerificationError("Credential ID does not match the stored credential")
         credential.verify(signature, auth_data.raw_auth_data + client_data_hash)

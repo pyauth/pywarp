@@ -1,41 +1,42 @@
 import cbor2
-import cryptography.hazmat.backends
 from cryptography.hazmat.primitives.asymmetric import ec
 
 from .cose import EC2Params, EllipticCurves, KeyTypes, Params, RSAParams, SignatureAlgorithms
 
 
 class CredentialPublicKey:
-    def __init__(self, cbor_cose_key):
+    def __init__(self, cbor_cose_key: bytes) -> None:
         self.cbor_cose_key = cbor_cose_key
-        COSE_key = cbor2.loads(cbor_cose_key)
-        print("Init CPK from COSE", COSE_key)
-        self.key_type = COSE_key[Params.KTY]
-        self.algorithm = COSE_key[Params.ALG]
+        cose_key = cbor2.loads(cbor_cose_key)
+        print("Init CPK from COSE", cose_key)
+        self.key_type: int = cose_key[Params.KTY]
+        self.algorithm: int = cose_key[Params.ALG]
         if self.key_type == KeyTypes.EC2:
-            self.ec_id = COSE_key[EC2Params.Curve]
-            self.x = COSE_key[EC2Params.X]
-            self.y = COSE_key[EC2Params.Y]
+            self.ec_id: int = cose_key[EC2Params.Curve]
+            self.x: bytes = cose_key[EC2Params.X]
+            self.y: bytes = cose_key[EC2Params.Y]
         elif self.key_type == KeyTypes.RSA:
-            self.n = COSE_key[RSAParams.N]
-            self.e = COSE_key[RSAParams.E]
+            self.n: bytes = cose_key[RSAParams.N]
+            self.e: bytes = cose_key[RSAParams.E]
 
-    def __bytes__(self):
+    def __bytes__(self) -> bytes:
         return self.cbor_cose_key
 
 
 class Credential:
-    def __init__(self, credential_id=None, credential_public_key=None):
+    def __init__(self, credential_id: bytes | None = None, credential_public_key: bytes | None = None) -> None:
+        if credential_public_key is None:
+            raise TypeError("A credential public key is required")
         self.id = credential_id
         self.public_key = CredentialPublicKey(credential_public_key)
 
-    def verify(self, signature, signed_data):
-        ec_curve = EllipticCurves[self.public_key.ec_id]
+    def verify(self, signature: bytes, signed_data: bytes) -> None:
+        ec_curve = EllipticCurves[self.public_key.ec_id]()
         ec_pk_numbers = ec.EllipticCurvePublicNumbers(
             int.from_bytes(self.public_key.x, byteorder="big"),
             int.from_bytes(self.public_key.y, byteorder="big"),
-            ec_curve,  # type: ignore
+            ec_curve,
         )
-        ec_public_key = ec_pk_numbers.public_key(cryptography.hazmat.backends.default_backend())
+        ec_public_key = ec_pk_numbers.public_key()
         sig_alg = SignatureAlgorithms[self.public_key.algorithm]
-        ec_public_key.verify(signature, signed_data, ec.ECDSA(sig_alg()))  # type: ignore
+        ec_public_key.verify(signature, signed_data, ec.ECDSA(sig_alg()))

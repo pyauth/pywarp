@@ -31,7 +31,7 @@ class RSAParams(IntEnum):
     D = -3
 
 
-EllipticCurves = {
+EllipticCurves: dict[int, type[ec.EllipticCurve]] = {
     1: ec.SECP256R1,
     2: ec.SECP384R1,
     3: ec.SECP521R1,
@@ -44,7 +44,7 @@ class Algorithms(IntEnum):
     ES512 = -36
 
 
-SignatureAlgorithms = {
+SignatureAlgorithms: dict[int, type[hashes.HashAlgorithm]] = {
     -7: hashes.SHA256,
     -35: hashes.SHA384,
     -36: hashes.SHA512,

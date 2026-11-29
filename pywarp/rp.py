@@ -43,9 +43,12 @@ def _decode_challenge(challenge: object) -> bytes:
     if not isinstance(challenge, str):
         raise VerificationError("Missing or invalid ceremony challenge")
     try:
-        return b64url_decode(challenge)
+        value = b64url_decode(challenge)
     except ValueError as exc:
         raise VerificationError("Invalid challenge encoding") from exc
+    if b64url_encode(value) != challenge:
+        raise VerificationError("Invalid challenge encoding")
+    return value
 
 
 def _credential_descriptors(credential_ids: list[bytes]) -> list[dict[str, str]]:
@@ -121,7 +124,7 @@ class RelyingPartyManager:
         user_handle = backend.get_user_handle(email)
 
         options: dict[str, object] = {
-            "challenge": b64_encode(challenge.value),
+            "challenge": b64url_encode(challenge.value),
             "rp": {
                 "name": self.rp_name,
                 "id": self.rp_id,

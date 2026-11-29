@@ -25,6 +25,20 @@ class VerifiedAssertion(TypedDict):
     credential_id: str
 
 
+def _invalid_json_constant(value: str) -> None:
+    raise ValueError(f"Invalid JSON constant {value}")
+
+
+def _client_data(raw: bytes, expected_type: str) -> dict[str, object]:
+    try:
+        data = json.loads(raw.decode("utf-8-sig", errors="replace"), parse_constant=_invalid_json_constant)
+    except ValueError as exc:
+        raise VerificationError("Invalid client data JSON") from exc
+    if not isinstance(data, dict) or data.get("type") != expected_type:
+        raise VerificationError(f"Expected a {expected_type} response")
+    return data
+
+
 def _decode_challenge(challenge: object) -> bytes:
     if not isinstance(challenge, str):
         raise VerificationError("Missing or invalid ceremony challenge")
@@ -167,10 +181,7 @@ class RelyingPartyManager:
         if not re.match(r"[^@]+@[^@]+\.[^@]+", email_address):
             raise VerificationError("Invalid email address")
         client_data_hash = hashlib.sha256(client_data_json).digest()
-        client_data = json.loads(client_data_json)
-        if not isinstance(client_data, dict) or client_data.get("type") != "webauthn.create":
-            raise VerificationError("Expected a registration response")
-        print("client data", client_data)
+        client_data = _client_data(client_data_json, "webauthn.create")
         backend = self._require_storage_backend()
         challenge = Challenge.for_session(_decode_challenge(client_data.get("challenge")), session_id, "registration")
         account = backend.get_challenge_account(challenge)
@@ -209,9 +220,7 @@ class RelyingPartyManager:
     ) -> VerifiedAssertion:
         "Ascertain the validity of credentials supplied by the client user agent via navigator.credentials.get()"
         client_data_hash = hashlib.sha256(client_data_json).digest()
-        client_data = json.loads(client_data_json)
-        if not isinstance(client_data, dict) or client_data.get("type") != "webauthn.get":
-            raise VerificationError("Expected an authentication response")
+        client_data = _client_data(client_data_json, "webauthn.get")
         backend = self._require_storage_backend()
         challenge = Challenge.for_session(_decode_challenge(client_data.get("challenge")), session_id, "authentication")
         account = backend.get_challenge_account(challenge)

@@ -1,4 +1,5 @@
 from .credentials import Credential
+from .exceptions import VerificationError
 
 
 class CredentialStorageBackend:
@@ -58,10 +59,12 @@ class DynamoBackend(CredentialStorageBackend):
         self.upsert(email, credential_id=credential.id, credential_public_key=bytes(credential.public_key))
 
     def save_challenge_for_user(self, email: str, challenge: bytes, type: str) -> None:
-        assert type in {"registration", "authentication"}
+        if type not in {"registration", "authentication"}:
+            raise VerificationError("Unknown challenge type")
         self.upsert(email, **{type + "_challenge": challenge})
 
     def get_challenge_for_user(self, email: str, type: str) -> bytes | None:
-        assert type in {"registration", "authentication"}
+        if type not in {"registration", "authentication"}:
+            raise VerificationError("Unknown challenge type")
         user = self.UserModel.get(email)
         return user.registration_challenge if type == "registration" else user.authentication_challenge

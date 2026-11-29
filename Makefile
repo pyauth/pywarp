@@ -4,7 +4,8 @@ lint:
 	python -m mypy
 
 test: lint
-	python -m coverage run --branch --source=pywarp ./test/test.py -v
+	python -m coverage run --branch --source=pywarp -m unittest discover -s test -v
+	python -O -m unittest discover -s test -p 'test_verification.py' -v
 
 docs:
 	python -m sphinx -W -b html docs docs/html

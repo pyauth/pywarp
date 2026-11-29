@@ -15,19 +15,13 @@ from test import MemoryBackend, make_ec_credential
 
 
 class TestAccountEnrollment(unittest.TestCase):
-    def test_independently_authorized_enrollments_preserve_each_credential(self) -> None:
+    def test_overlapping_enrollments_preserve_each_credential(self) -> None:
         backend = MemoryBackend()
         owner = "owner@example.org"
-        sessions = {"first-session": owner, "second-session": owner}
-        rp = RelyingPartyManager(
-            "Site", rp_id="example.org", credential_storage_backend=backend, account_resolver=sessions.get
-        )
-        with self.assertRaises(VerificationError):
-            rp.get_registration_options(session_id="anonymous-session")
-        self.assertFalse(backend.challenges)
+        rp = RelyingPartyManager("Site", rp_id="example.org", credential_storage_backend=backend)
 
         def start(session: str) -> bytes:
-            options = rp.get_registration_options(session_id=session)
+            options = rp.get_registration_options(owner, session_id=session)
             return json.dumps(
                 {"type": "webauthn.create", "origin": "https://example.org", "challenge": options["challenge"]}
             ).encode()
@@ -41,24 +35,22 @@ class TestAccountEnrollment(unittest.TestCase):
         with patch("pywarp.rp.FIDOU2FAttestationStatement") as verifier:
             verifier.return_value.validate.return_value.credential = original
             with self.assertRaises(VerificationError):
-                rp.register(first, attestation, session_id="second-session")
-            sessions["first-session"] = "different@example.org"
+                rp.register(first, attestation, owner.encode(), session_id="second-session")
             with self.assertRaises(VerificationError):
-                rp.register(first, attestation, session_id="first-session")
+                rp.register(first, attestation, b"different@example.org", session_id="first-session")
             self.assertFalse(backend.credentials)
-            sessions["first-session"] = owner
-            rp.register(first, attestation, session_id="first-session")
+            rp.register(first, attestation, owner.encode(), session_id="first-session")
             verifier.return_value.validate.return_value.credential = additional
-            rp.register(second, attestation, session_id="second-session")
+            rp.register(second, attestation, email=owner.encode(), session_id="second-session")
             # Even a fresh enrollment attempt cannot overwrite an existing ID with a different key.
             verifier.return_value.validate.return_value.credential = Credential(
                 b"original", bytes(additional.public_key)
             )
             with self.assertRaises(VerificationError):
-                rp.register(start("first-session"), attestation, session_id="first-session")
+                rp.register(start("first-session"), attestation, owner.encode(), session_id="first-session")
         self.assertIs(backend.get_credential_for_user(owner, b"original"), original)
         self.assertIs(backend.get_credential_for_user(owner, b"second"), additional)
-        excluded = rp.get_registration_options(session_id="first-session")["excludeCredentials"]
+        excluded = rp.get_registration_options(owner, session_id="first-session")["excludeCredentials"]
         assert isinstance(excluded, list)
         self.assertCountEqual(excluded, [{"type": "public-key", "id": b64_encode(i)} for i in (b"original", b"second")])
 

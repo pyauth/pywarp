@@ -97,16 +97,11 @@ class TestPyWARP(unittest.TestCase):
     def test_options_for_an_account_without_credentials(self) -> None:
         backend = MemoryBackend()
         email = "user@example.com"
-        rp = RelyingPartyManager(
-            __name__,
-            "example.com",
-            credential_storage_backend=backend,
-            account_resolver=lambda session: email,
-        )
+        rp = RelyingPartyManager(__name__, "example.com", credential_storage_backend=backend)
         with self.assertRaises(VerificationError):
             rp.get_authentication_options(email, session_id="session")
         self.assertFalse(backend.challenges)
-        opts = rp.get_registration_options(session_id="session")
+        opts = rp.get_registration_options(email=email, session_id="session")
         self.assertEqual(opts["excludeCredentials"], [])
 
     def test_verify_ec_credential(self) -> None:

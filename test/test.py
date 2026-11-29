@@ -4,6 +4,7 @@ import os
 import sys
 import unittest
 from datetime import datetime, timezone
+from secrets import token_bytes
 from threading import Lock
 from unittest.mock import patch
 
@@ -22,12 +23,19 @@ from pywarp.cose import Algorithms, EC2Params, KeyTypes, Params  # noqa:E402
 class MemoryBackend(CredentialStorageBackend):
     def __init__(self) -> None:
         self.credentials: dict[str, dict[bytes, Credential]] = {}
+        self.user_handles: dict[str, bytes] = {}
         self.challenges: dict[bytes, tuple[Challenge, ChallengeAccount, datetime]] = {}
         self.lock = Lock()
 
     def get_credential_ids_for_user(self, email: str) -> list[bytes]:
         with self.lock:
             return list(self.credentials.get(email, {}))
+
+    def get_user_handle(self, email: str) -> bytes:
+        with self.lock:
+            if email not in self.user_handles:
+                self.user_handles[email] = token_bytes(32)
+            return self.user_handles[email]
 
     def get_credential_for_user(self, email: str, credential_id: bytes) -> Credential:
         with self.lock:

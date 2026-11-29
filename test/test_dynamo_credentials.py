@@ -105,3 +105,19 @@ class TestDynamoCredentials(unittest.TestCase):
             update.side_effect = conflict
             with self.assertRaises(VerificationError):
                 self.backend.replace_credential_for_user(self.email, replacement, expected_credential_id=b"missing")
+
+    def test_get_user_handle_uses_the_winning_conditional_update(self) -> None:
+        user = self.model(self.email)
+        stored = b"persisted by a concurrent request"
+
+        def apply_update(*, actions: object) -> None:
+            self.assertIn("if_not_exists", str(actions))
+            user.user_handle = stored
+
+        with (
+            patch.object(self.model, "get", return_value=user),
+            patch.object(user, "update", side_effect=apply_update) as update,
+        ):
+            self.assertEqual(self.backend.get_user_handle(self.email), stored)
+            self.assertEqual(self.backend.get_user_handle(self.email), stored)
+            update.assert_called_once()

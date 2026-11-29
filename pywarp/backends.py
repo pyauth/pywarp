@@ -1,6 +1,7 @@
 import hashlib
 from dataclasses import dataclass
 from datetime import datetime, timezone
+from secrets import token_bytes
 from typing import Literal
 
 from .credentials import Credential
@@ -47,8 +48,8 @@ class CredentialStorageBackend:
         raise NotImplementedError()
 
     def get_user_handle(self, email: str) -> bytes:
-        """Return the stable WebAuthn user ID issued to this account at registration."""
-        return email.encode()
+        """Get or create this account's persistent opaque WebAuthn user ID (1–64 bytes)."""
+        raise NotImplementedError()
 
     def get_credential_for_user(self, email: str, credential_id: bytes) -> Credential:
         """Return the named credential owned by the account, or raise VerificationError."""
@@ -102,6 +103,7 @@ class DynamoBackend(CredentialStorageBackend):
                 table_name = "pywarp-users"
 
             email = pynamodb.attributes.UnicodeAttribute(hash_key=True)
+            user_handle = pynamodb.attributes.BinaryAttribute(null=True, legacy_encoding=False)
             registration_challenge = pynamodb.attributes.BinaryAttribute(null=True, legacy_encoding=True)
             authentication_challenge = pynamodb.attributes.BinaryAttribute(null=True, legacy_encoding=True)
             credential_id = pynamodb.attributes.BinaryAttribute(null=True, legacy_encoding=True)
@@ -129,6 +131,19 @@ class DynamoBackend(CredentialStorageBackend):
         self.ChallengeModel.create_table(
             read_capacity_units=1, write_capacity_units=1, wait=True, ignore_update_ttl_errors=True
         )
+
+    def get_user_handle(self, email: str) -> bytes:
+        model = self.UserModel
+        try:
+            user = model.get(email, consistent_read=True)
+        except model.DoesNotExist:
+            user = model(email)
+        if user.user_handle is None:
+            user.update(actions=[model.user_handle.set(model.user_handle | token_bytes(32))])
+        handle = user.user_handle
+        if not isinstance(handle, bytes):
+            raise VerificationError("Missing stored user handle")
+        return handle
 
     def get_credential_ids_for_user(self, email: str) -> list[bytes]:
         try:

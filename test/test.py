@@ -37,7 +37,7 @@ class MemoryBackend(CredentialStorageBackend):
 
 class TestPyWARP(unittest.TestCase):
     def test_pywarp(self) -> None:
-        rp = RelyingPartyManager(__name__, credential_storage_backend=MemoryBackend())
+        rp = RelyingPartyManager(__name__, "example.com", credential_storage_backend=MemoryBackend())
         opts = rp.get_registration_options(email="x")
         self.assertIsNotNone(opts)
 

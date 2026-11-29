@@ -2,25 +2,29 @@ import hashlib
 import json
 import struct
 import unittest
+from collections.abc import Mapping
 from unittest.mock import Mock
 
 import cbor2
 
 from pywarp import Credential, RelyingPartyManager, VerificationError
-from pywarp.backends import CredentialStorageBackend
+from pywarp.backends import ChallengeAccount, CredentialStorageBackend
 from pywarp.util import b64url_encode
 
 
 class TestRelyingPartyOrigins(unittest.TestCase):
     def setUp(self) -> None:
         self.backend = Mock(spec=CredentialStorageBackend)
-        self.backend.get_challenge_account.return_value = "user@example.com"
+        self.backend.get_challenge_account.return_value = ChallengeAccount(
+            "user@example.com", b"credential", b"user@example.com"
+        )
+        self.backend.get_user_handle.return_value = b"user@example.com"
         self.backend.get_credential_by_email.return_value = Mock(spec=Credential, id=b"credential")
         self.rp = RelyingPartyManager(
             "Example", "example.com", self.backend, enrollment_account_for_session=lambda session: "user@example.com"
         )
 
-    def ceremony(self, kind: str, rp_id: str, **client_fields: object) -> dict[str, bool]:
+    def ceremony(self, kind: str, rp_id: str, **client_fields: object) -> Mapping[str, object]:
         client_data = json.dumps(
             {"type": f"webauthn.{kind}", "challenge": b64url_encode(bytes(32)), **client_fields}
         ).encode()
@@ -63,9 +67,7 @@ class TestRelyingPartyOrigins(unittest.TestCase):
         )
         for origin in origins:
             with self.subTest(origin=origin):
-                self.assertEqual(
-                    self.ceremony("get", "example.com", origin=origin, crossOrigin=False), {"verified": True}
-                )
+                self.assertIs(self.ceremony("get", "example.com", origin=origin, crossOrigin=False)["verified"], True)
         origins.add("https://changed.example.com")
         with self.assertRaisesRegex(VerificationError, "origin"):
             self.ceremony("get", "example.com", origin="https://changed.example.com")
@@ -80,7 +82,7 @@ class TestRelyingPartyOrigins(unittest.TestCase):
         )
 
     def test_default_origin(self) -> None:
-        self.assertEqual(self.ceremony("get", "example.com", origin="https://example.com"), {"verified": True})
+        self.assertIs(self.ceremony("get", "example.com", origin="https://example.com")["verified"], True)
         with self.assertRaises(AttributeError):
             setattr(self.rp, "rp_id", None)
 

@@ -15,14 +15,14 @@ from cryptography.hazmat.primitives.asymmetric import ec
 sys.path.insert(0, os.path.abspath(os.path.join(os.path.dirname(__file__), "..")))
 
 from pywarp import Credential, RelyingPartyManager, VerificationError  # noqa:E402
-from pywarp.backends import Challenge, CredentialStorageBackend, DynamoBackend  # noqa:E402
+from pywarp.backends import Challenge, ChallengeAccount, CredentialStorageBackend, DynamoBackend  # noqa:E402
 from pywarp.cose import Algorithms, EC2Params, KeyTypes, Params  # noqa:E402
 
 
 class MemoryBackend(CredentialStorageBackend):
     def __init__(self) -> None:
         self.credentials: dict[str, Credential] = {}
-        self.challenges: dict[bytes, tuple[Challenge, str, datetime]] = {}
+        self.challenges: dict[bytes, tuple[Challenge, ChallengeAccount, datetime]] = {}
         self.lock = Lock()
 
     def get_credential_by_email(self, email: str) -> Credential:
@@ -34,27 +34,42 @@ class MemoryBackend(CredentialStorageBackend):
                 raise ValueError("Account already has a credential")
             self.credentials[email] = credential
 
-    def save_challenge(self, challenge: Challenge, *, email: str, expires_at: datetime) -> None:
+    def save_challenge(self, challenge: Challenge, *, account: ChallengeAccount, expires_at: datetime) -> None:
         with self.lock:
             if challenge.value in self.challenges:
                 raise VerificationError("Challenge already exists")
-            self.challenges[challenge.value] = (challenge, email, expires_at)
+            self.challenges[challenge.value] = (challenge, account, expires_at)
 
-    def _account_for(self, challenge: Challenge) -> str:
+    def _account_for(self, challenge: Challenge) -> ChallengeAccount:
         record = self.challenges.get(challenge.value)
         if record is None or record[0] != challenge or record[2] <= datetime.now(timezone.utc):
             raise VerificationError("Invalid or expired challenge")
         return record[1]
 
-    def get_challenge_account(self, challenge: Challenge) -> str:
+    def get_challenge_account(self, challenge: Challenge) -> ChallengeAccount:
         with self.lock:
             return self._account_for(challenge)
 
     def consume_challenge(self, challenge: Challenge, *, email: str) -> None:
         with self.lock:
-            if self._account_for(challenge) != email:
+            if self._account_for(challenge).email != email:
                 raise VerificationError("Invalid challenge account")
             del self.challenges[challenge.value]
+
+
+def make_ec_credential(credential_id: bytes) -> tuple[Credential, ec.EllipticCurvePrivateKey]:
+    private_key = ec.generate_private_key(ec.SECP256R1())
+    numbers = private_key.public_key().public_numbers()
+    public_key = cbor2.dumps(
+        {
+            Params.KTY: KeyTypes.EC2,
+            Params.ALG: Algorithms.ES256,
+            EC2Params.Curve: 1,
+            EC2Params.X: numbers.x.to_bytes(32, "big"),
+            EC2Params.Y: numbers.y.to_bytes(32, "big"),
+        }
+    )
+    return Credential(credential_id=credential_id, credential_public_key=public_key), private_key
 
 
 class TestPyWARP(unittest.TestCase):
@@ -69,18 +84,7 @@ class TestPyWARP(unittest.TestCase):
         self.assertIsNotNone(opts)
 
     def test_verify_ec_credential(self) -> None:
-        private_key = ec.generate_private_key(ec.SECP256R1())
-        numbers = private_key.public_key().public_numbers()
-        public_key = cbor2.dumps(
-            {
-                Params.KTY: KeyTypes.EC2,
-                Params.ALG: Algorithms.ES256,
-                EC2Params.Curve: 1,
-                EC2Params.X: numbers.x.to_bytes(32, "big"),
-                EC2Params.Y: numbers.y.to_bytes(32, "big"),
-            }
-        )
-        credential = Credential(credential_id=b"id", credential_public_key=public_key)
+        credential, private_key = make_ec_credential(b"id")
         data = b"signed data"
         signature = private_key.sign(data, ec.ECDSA(hashes.SHA256()))
         credential.verify(signature, data)

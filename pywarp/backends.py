@@ -28,6 +28,13 @@ class Challenge:
         return cls(value, hashlib.sha256(session_id.encode()).digest(), purpose)
 
 
+@dataclass(frozen=True)
+class ChallengeAccount:
+    email: str
+    credential_ids: frozenset[bytes] = frozenset()
+    user_handle: bytes | None = None
+
+
 class CredentialStorageBackend:
     def __init__(self) -> None:
         raise NotImplementedError(
@@ -38,6 +45,10 @@ class CredentialStorageBackend:
     def get_credential_ids_for_user(self, email: str) -> list[bytes]:
         """List the account's enrolled credential IDs. Return an empty list for a new account."""
         raise NotImplementedError()
+
+    def get_user_handle(self, email: str) -> bytes:
+        """Return the stable WebAuthn user ID issued to this account at registration."""
+        return email.encode()
 
     def get_credential_for_user(self, email: str, credential_id: bytes) -> Credential:
         """Return the named credential owned by the account, or raise VerificationError."""
@@ -60,11 +71,11 @@ class CredentialStorageBackend:
         """Rotate only the named key to an unused ID after the application authorizes replacement."""
         raise NotImplementedError()
 
-    def save_challenge(self, challenge: Challenge, *, email: str, expires_at: datetime) -> None:
+    def save_challenge(self, challenge: Challenge, *, account: ChallengeAccount, expires_at: datetime) -> None:
         """Create an independent attempt. Reject collisions without replacing a previous attempt."""
         raise NotImplementedError()
 
-    def get_challenge_account(self, challenge: Challenge) -> str:
+    def get_challenge_account(self, challenge: Challenge) -> ChallengeAccount:
         """Return the account of a matching, unexpired attempt. Otherwise raise VerificationError."""
         raise NotImplementedError()
 
@@ -106,6 +117,10 @@ class DynamoBackend(CredentialStorageBackend):
             session_binding = pynamodb.attributes.BinaryAttribute(legacy_encoding=False)
             purpose = pynamodb.attributes.UnicodeAttribute()
             email = pynamodb.attributes.UnicodeAttribute()
+            credential_ids = pynamodb.attributes.BinarySetAttribute(legacy_encoding=False)
+            # Read challenges that were issued before multiple credentials were supported.
+            credential_id = pynamodb.attributes.BinaryAttribute(null=True, legacy_encoding=False)
+            user_handle = pynamodb.attributes.BinaryAttribute(null=True, legacy_encoding=False)
             expires_at = pynamodb.attributes.TTLAttribute()
 
         self.UserModel = UserModel
@@ -187,16 +202,18 @@ class DynamoBackend(CredentialStorageBackend):
                 raise VerificationError("The account credential changed or already exists") from exc
             raise
 
-    def save_challenge(self, challenge: Challenge, *, email: str, expires_at: datetime) -> None:
+    def save_challenge(self, challenge: Challenge, *, account: ChallengeAccount, expires_at: datetime) -> None:
         self.ChallengeModel(
             challenge.value,
             session_binding=challenge.session_binding,
             purpose=challenge.purpose,
-            email=email,
+            email=account.email,
+            credential_ids=set(account.credential_ids),
+            user_handle=account.user_handle,
             expires_at=expires_at,
         ).save(condition=self.ChallengeModel.value.does_not_exist())
 
-    def get_challenge_account(self, challenge: Challenge) -> str:
+    def get_challenge_account(self, challenge: Challenge) -> ChallengeAccount:
         try:
             record = self.ChallengeModel.get(challenge.value, consistent_read=True)
         except self.ChallengeModel.DoesNotExist:
@@ -207,7 +224,10 @@ class DynamoBackend(CredentialStorageBackend):
             or record.expires_at <= datetime.now(timezone.utc)
         ):
             raise VerificationError("Invalid or expired challenge")
-        return record.email
+        credential_ids = record.credential_ids
+        if credential_ids is None:
+            credential_ids = {record.credential_id} if record.credential_id else set()
+        return ChallengeAccount(record.email, frozenset(credential_ids), record.user_handle)
 
     def consume_challenge(self, challenge: Challenge, *, email: str) -> None:
         from pynamodb.exceptions import DeleteError

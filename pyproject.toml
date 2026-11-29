@@ -25,6 +25,7 @@ dependencies = [
     "PyJWT >= 2.15.1",
     "cbor2 >= 6.3.0, < 7",
     "cryptography >= 50.0.2",
+    "idna >= 3",
     "requests >= 2.34.2, < 3",
 ]
 

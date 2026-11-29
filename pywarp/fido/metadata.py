@@ -8,6 +8,8 @@ import requests
 from cryptography import x509
 from cryptography.hazmat.primitives.asymmetric import ec
 
+from ..exceptions import VerificationError
+
 
 class _MetadataEntry(TypedDict, total=False):
     url: str
@@ -32,11 +34,12 @@ class FIDOMetadataClient:
             res = requests.get(self.mds_url)
             res.raise_for_status()
             jwt_header = jwt.get_unverified_header(res.content)
-            assert jwt_header["alg"] == "ES256"
+            if jwt_header.get("alg") != "ES256":
+                raise VerificationError("Unsupported metadata signature algorithm")
             cert = x509.load_der_x509_certificate(jwt_header["x5c"][0].encode())
             public_key = cert.public_key()
             if not isinstance(public_key, ec.EllipticCurvePublicKey):
-                raise ValueError("Expected an EC public key for the ES256 metadata signature")
+                raise VerificationError("Expected an EC public key for the ES256 metadata signature")
             # FIXME: test coverage
             self._metadata_toc = cast(_MetadataTOC, jwt.decode(res.content, key=public_key, algorithms=["ES256"]))
         return self._metadata_toc

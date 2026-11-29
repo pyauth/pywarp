@@ -42,19 +42,33 @@ class CredentialStorageBackend:
             " when instantiating RelyingPartyManager."
         )
 
-    def get_credential_by_email(self, email: str) -> Credential:
+    def get_credential_ids_for_user(self, email: str) -> list[bytes]:
+        """List the account's enrolled credential IDs. Return an empty list for a new account."""
         raise NotImplementedError()
 
     def get_user_handle(self, email: str) -> bytes:
         """Return the stable WebAuthn user ID issued to this account at registration."""
         return email.encode()
 
+    def get_credential_for_user(self, email: str, credential_id: bytes) -> Credential:
+        """Return the named credential owned by the account, or raise VerificationError."""
+        raise NotImplementedError()
+
+    def get_credential_by_email(self, email: str) -> Credential:
+        """Return the account's sole credential for callers using the single-key API."""
+        ids = self.get_credential_ids_for_user(email)
+        if not ids:
+            raise VerificationError("No credentials are enrolled for this account")
+        if len(ids) > 1:
+            raise VerificationError("Multiple credentials are enrolled. Select one with get_credential_for_user")
+        return self.get_credential_for_user(email, ids[0])
+
     def add_credential_for_user(self, email: str, credential: Credential) -> None:
-        """Atomically enroll the first credential. Reject a second enrollment for the account."""
+        """Add a key atomically, enforcing credential ID uniqueness within the account."""
         raise NotImplementedError()
 
     def replace_credential_for_user(self, email: str, credential: Credential, *, expected_credential_id: bytes) -> None:
-        """Replace the expected key after the application has separately authorized account recovery or rotation."""
+        """Rotate only the named key to an unused ID after the application authorizes replacement."""
         raise NotImplementedError()
 
     def save_challenge(self, challenge: Challenge, *, account: ChallengeAccount, expires_at: datetime) -> None:
@@ -81,6 +95,7 @@ class DynamoBackend(CredentialStorageBackend):
     def __init__(self) -> None:
         import pynamodb.attributes
         import pynamodb.models
+        from pynamodb.attributes import MapAttribute
 
         class UserModel(pynamodb.models.Model):
             class Meta:
@@ -91,6 +106,8 @@ class DynamoBackend(CredentialStorageBackend):
             authentication_challenge = pynamodb.attributes.BinaryAttribute(null=True, legacy_encoding=True)
             credential_id = pynamodb.attributes.BinaryAttribute(null=True, legacy_encoding=True)
             credential_public_key = pynamodb.attributes.BinaryAttribute(null=True, legacy_encoding=True)
+            # PynamoDB does not annotate the MapAttribute constructor.
+            credential_keys: MapAttribute[str, bytes] = MapAttribute(null=True)  # type: ignore[no-untyped-call]
 
         class ChallengeModel(pynamodb.models.Model):
             class Meta:
@@ -113,39 +130,76 @@ class DynamoBackend(CredentialStorageBackend):
             read_capacity_units=1, write_capacity_units=1, wait=True, ignore_update_ttl_errors=True
         )
 
-    def get_credential_by_email(self, email: str) -> Credential:
-        user = self.UserModel.get(email, consistent_read=True)
-        return Credential(credential_id=user.credential_id, credential_public_key=user.credential_public_key)
+    def get_credential_ids_for_user(self, email: str) -> list[bytes]:
+        try:
+            user = self.UserModel.get(email, consistent_read=True)
+        except self.UserModel.DoesNotExist:
+            return []
+        ids = [user.credential_id] if user.credential_id and user.credential_public_key else []
+        if user.credential_keys is not None:
+            ids.extend(bytes.fromhex(key) for key in user.credential_keys.attribute_values)
+        return ids
+
+    def get_credential_for_user(self, email: str, credential_id: bytes) -> Credential:
+        try:
+            user = self.UserModel.get(email, consistent_read=True)
+        except self.UserModel.DoesNotExist:
+            raise VerificationError("Unknown credential for this account") from None
+        public_key = None
+        if user.credential_id == credential_id:
+            public_key = user.credential_public_key
+        elif user.credential_keys is not None:
+            public_key = user.credential_keys.attribute_values.get(credential_id.hex())
+        if not isinstance(public_key, bytes):
+            raise VerificationError("Unknown credential for this account")
+        return Credential(credential_id, public_key)
 
     def add_credential_for_user(self, email: str, credential: Credential) -> None:
         self._write_credential(email, credential, expected_credential_id=None)
 
     def replace_credential_for_user(self, email: str, credential: Credential, *, expected_credential_id: bytes) -> None:
         if not expected_credential_id:
-            raise ValueError("The current credential ID is required for replacement")
+            raise VerificationError("The current credential ID is required for replacement")
         self._write_credential(email, credential, expected_credential_id=expected_credential_id)
 
     def _write_credential(self, email: str, credential: Credential, *, expected_credential_id: bytes | None) -> None:
         from pynamodb.exceptions import UpdateError
+        from pynamodb.expressions.operand import Path
+        from pynamodb.expressions.update import Action
 
         if not credential.id:
-            raise ValueError("The new credential must have an ID")
+            raise VerificationError("The new credential must have an ID")
+        if credential.id == expected_credential_id:
+            raise VerificationError("The replacement credential ID must be new")
         model = self.UserModel
-        if expected_credential_id is None:
-            condition = model.credential_id.does_not_exist() & model.credential_public_key.does_not_exist()
-        else:
-            condition = model.credential_id == expected_credential_id
+        user = model(email)
+        keys = Path(model.credential_keys)
+        destination = keys[credential.id.hex()]
+        condition = destination.does_not_exist() & (
+            model.credential_id.does_not_exist() | (model.credential_id != credential.id)
+        )
+        public_key = bytes(credential.public_key)
+        actions: list[Action] = [destination.set(public_key)]
         try:
-            model(email).update(
-                actions=[
-                    model.credential_id.set(credential.id),
-                    model.credential_public_key.set(bytes(credential.public_key)),
-                ],
-                condition=condition,
-            )
+            if expected_credential_id is None:
+                # DynamoDB requires the parent map to exist before writing a nested key.
+                user.update(actions=[model.credential_keys.set(model.credential_keys | {})])
+            else:
+                user = model.get(email, consistent_read=True)
+                if user.credential_id == expected_credential_id:
+                    # Existing installations keep their original key in these two attributes.
+                    condition &= (model.credential_id == expected_credential_id) & model.credential_public_key.exists()
+                    actions = [model.credential_id.set(credential.id), model.credential_public_key.set(public_key)]
+                else:
+                    source = keys[expected_credential_id.hex()]
+                    condition &= source.exists()
+                    actions.append(source.remove())
+            user.update(actions=actions, condition=condition)
+        except model.DoesNotExist:
+            raise VerificationError("Unknown credential for this account") from None
         except UpdateError as exc:
             if exc.cause_response_code == "ConditionalCheckFailedException":
-                raise ValueError("The account credential changed or already exists") from exc
+                raise VerificationError("The account credential changed or already exists") from exc
             raise
 
     def save_challenge(self, challenge: Challenge, *, account: ChallengeAccount, expires_at: datetime) -> None:

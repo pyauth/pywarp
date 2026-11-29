@@ -33,6 +33,10 @@ def _decode_challenge(challenge: object) -> bytes:
         raise VerificationError("Invalid challenge encoding") from exc
 
 
+def _credential_descriptors(credential_ids: list[bytes]) -> list[dict[str, str]]:
+    return [{"type": "public-key", "id": b64_encode(credential_id)} for credential_id in credential_ids]
+
+
 def _ascii_hostname(hostname: str) -> str:
     if not hostname or not hostname.isascii() or not all(c.isalnum() or c in ".-" for c in hostname):
         raise ValueError("Configure the ASCII DNS hostname, using punycode for internationalized names")
@@ -109,8 +113,8 @@ class RelyingPartyManager:
         """Start enrollment for the account the application has authorized in this server-side session.
 
         account_resolver(session_id) must return the verified account email, or None to deny
-        enrollment. The resolver is called at issuance and completion. For a new account, establish
-        ownership before authorizing its first credential.
+        enrollment. The resolver is called at issuance and completion for each key the user adds.
+        For a new account, establish ownership before authorizing its first credential.
         """
         challenge = Challenge.for_session(secrets.token_bytes(32), session_id, "registration")
         email = self._authorized_enrollment_account(session_id)
@@ -135,7 +139,7 @@ class RelyingPartyManager:
                 {"type": "public-key", "alg": Algorithms.ES512},
             ],
             "timeout": int(self.challenge_lifetime.total_seconds() * 1000),
-            "excludeCredentials": [],
+            "excludeCredentials": _credential_descriptors(backend.get_credential_ids_for_user(email)),
             "attestation": "direct",
             "extensions": {"loc": True},
         }
@@ -234,7 +238,7 @@ class RelyingPartyManager:
         if not auth_data.user_present:
             raise VerificationError("Authentication requires user presence")
         credential = backend.get_credential_for_user(account.email, raw_id)
-        if credential.id is None or credential.id != raw_id:
+        if credential.id != raw_id:
             raise VerificationError("Credential ID does not match the stored credential")
         credential.verify(signature, auth_data.raw_auth_data + client_data_hash)
         # signature counter check

@@ -26,6 +26,7 @@ class TestChallenges(unittest.TestCase):
         self.rp = RelyingPartyManager("test", "example.com", credential_storage_backend=self.backend)
         self.credential = Mock(spec=Credential)
         self.credential.id = b"credential"
+        self.credential.public_key = Mock(algorithm=-7)
         self.backend.add_credential_for_user(self.email, self.credential)
 
     def registration_challenge(self) -> bytes:

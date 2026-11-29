@@ -15,6 +15,25 @@ from test import MemoryBackend, make_ec_credential
 
 
 class TestAccountEnrollment(unittest.TestCase):
+    @patch("pywarp.rp._CREDENTIAL_ALGORITHMS", (-35,))
+    def test_unoffered_credential_algorithm_is_rejected(self) -> None:
+        backend = MemoryBackend()
+        email = "owner@example.org"
+        rp = RelyingPartyManager("Site", "example.org", backend)
+        options = rp.get_registration_options(email, session_id="session")
+        self.assertEqual(options["pubKeyCredParams"], [{"type": "public-key", "alg": -35}])
+        client_data = json.dumps(
+            {"type": "webauthn.create", "origin": "https://example.org", "challenge": options["challenge"]}
+        ).encode()
+        auth_data = struct.pack(">32sBI", hashlib.sha256(b"example.org").digest(), 1, 0)
+        attestation = cbor2.dumps({"fmt": "fido-u2f", "authData": auth_data, "attStmt": {}})
+        key, _ = make_ec_credential(b"es256")
+        with patch("pywarp.rp.FIDOU2FAttestationStatement") as statement:
+            statement.return_value.validate.return_value.credential = key
+            with self.assertRaisesRegex(VerificationError, "not offered"):
+                rp.register(client_data, attestation, email.encode(), session_id="session")
+        self.assertEqual(backend.get_credential_ids_for_user(email), [])
+
     def test_overlapping_enrollments_preserve_each_credential(self) -> None:
         backend = MemoryBackend()
         owner = "owner@example.org"

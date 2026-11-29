@@ -112,7 +112,6 @@ class TestWebAuthn3Vectors(unittest.TestCase):
                     if str(exc) == "Unsupported attestation format" and fmt in {
                         "tpm",
                         "android-key",
-                        "apple",
                     }:
                         self.skipTest(f"PyWARP does not support {fmt} attestation")
                     raise

@@ -1,5 +1,6 @@
+import hashlib
 from dataclasses import KW_ONLY, dataclass
-from typing import TypedDict
+from typing import Annotated, TypedDict
 
 from cryptography import x509
 from cryptography.hazmat import asn1
@@ -13,6 +14,7 @@ from .exceptions import VerificationError
 from .trust import CertificateTrust
 
 _FIDO_AAGUID_EXTENSION_OID = x509.ObjectIdentifier("1.3.6.1.4.1.45724.1.1.4")
+_APPLE_ATTESTATION_NONCE_EXTENSION_OID = x509.ObjectIdentifier("1.2.840.113635.100.8.2")
 
 
 def verify_certificate_signature(
@@ -58,6 +60,38 @@ def certificate_path(statement: dict[str, object]) -> list[x509.Certificate]:
     if not isinstance(path, list) or not path or not all(isinstance(cert, bytes) for cert in path):
         raise VerificationError("Missing attestation certificate path")
     return [x509.load_der_x509_certificate(cert) for cert in path]
+
+
+@asn1.sequence
+class _AppleNonce:
+    nonce: Annotated[bytes, asn1.Explicit(1)]
+
+
+def verify_apple(
+    statement: dict[str, object],
+    *,
+    auth_data: AuthenticatorData,
+    client_data_hash: bytes,
+    trust: CertificateTrust | None,
+) -> Credential:
+    credential = auth_data.credential
+    if trust is None or credential is None or statement.keys() != {"x5c"}:
+        raise VerificationError("Invalid or untrusted Apple attestation")
+    chain = certificate_path(statement)
+    leaf = chain[0]
+    if leaf.public_key() != credential.public_key.cryptography_key:
+        raise VerificationError("Apple attestation certificate does not match the credential public key")
+    try:
+        extension = leaf.extensions.get_extension_for_oid(_APPLE_ATTESTATION_NONCE_EXTENSION_OID)
+    except x509.ExtensionNotFound as exc:
+        raise VerificationError("Missing Apple attestation nonce extension") from exc
+    if not isinstance(extension.value, x509.UnrecognizedExtension):
+        raise VerificationError("Invalid Apple attestation nonce extension")
+    nonce = asn1.decode_der(_AppleNonce, extension.value.value).nonce
+    if nonce != hashlib.sha256(auth_data.raw_auth_data + client_data_hash).digest():
+        raise VerificationError("Invalid Apple attestation nonce")
+    trust.verify(chain)
+    return credential
 
 
 def validate_aaguid(certificate: x509.Certificate, *, aaguid: bytes | None) -> None:

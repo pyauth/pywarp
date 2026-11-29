@@ -9,7 +9,7 @@ from urllib.parse import urlsplit
 
 import cbor2
 
-from .attestation import FIDOU2FAttestationStatement, verify_packed
+from .attestation import FIDOU2FAttestationStatement, verify_apple, verify_packed
 from .authenticators import AuthenticatorData
 from .backends import Challenge, ChallengeAccount, CredentialStorageBackend
 from .cose import Algorithms
@@ -257,6 +257,13 @@ class RelyingPartyManager:
                 authenticator_data, rp_id_hash=authenticator_data.rp_id_hash, client_data_hash=client_data_hash
             )
             credential = attestation.credential
+        elif fmt == "apple":
+            credential = verify_apple(
+                authenticator_attestation_response["attStmt"],
+                auth_data=authenticator_data,
+                client_data_hash=client_data_hash,
+                trust=self._attestation_trust.get("apple"),
+            )
         else:
             raise VerificationError("Unsupported attestation format")
         if credential.public_key.algorithm not in _CREDENTIAL_ALGORITHMS:

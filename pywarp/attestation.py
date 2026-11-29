@@ -5,6 +5,7 @@ from cryptography.hazmat.primitives import hashes
 from cryptography.hazmat.primitives.asymmetric import ec, padding, rsa
 
 from .authenticators import AuthenticatorData
+from .cose import Algorithms, KeyTypes
 from .credentials import Credential
 from .exceptions import VerificationError
 from .fido.metadata import FIDOMetadataClient
@@ -37,7 +38,10 @@ class FIDOU2FAttestationStatement(AttestationStatement, FIDOMetadataClient):
             raise VerificationError("U2F attestation requires a single certificate")
         der_cert = att_stmt["x5c"][0]
         self.att_cert = x509.load_der_x509_certificate(der_cert)
-        self.cert_public_key = self.att_cert.public_key()
+        public_key = self.att_cert.public_key()
+        if not isinstance(public_key, ec.EllipticCurvePublicKey) or not isinstance(public_key.curve, ec.SECP256R1):
+            raise VerificationError("The U2F attestation certificate must contain a P-256 public key")
+        self.cert_public_key = public_key
         self.signature = att_stmt["sig"]
 
     def validate(
@@ -47,12 +51,13 @@ class FIDOU2FAttestationStatement(AttestationStatement, FIDOMetadataClient):
         credential = authenticator_data.credential
         if credential is None or credential.id is None:
             raise VerificationError("Missing attested credential or credential ID")
+        key = credential.public_key
+        if key.key_type != KeyTypes.EC2 or key.algorithm != Algorithms.ES256 or key.ec_id != 1:
+            raise VerificationError("U2F credentials require an ES256 key on P-256")
         if len(credential.public_key.x) != 32 or len(credential.public_key.y) != 32:
             raise VerificationError("U2F public key coordinates must each be 32 bytes")
         public_key_u2f = b"\x04" + credential.public_key.x + credential.public_key.y
         verification_data = b"\x00" + rp_id_hash + client_data_hash + credential.id + public_key_u2f
-        if not isinstance(self.cert_public_key, ec.EllipticCurvePublicKey):
-            raise VerificationError("The U2F attestation certificate must contain an EC public key")
         self.cert_public_key.verify(self.signature, verification_data, ec.ECDSA(hashes.SHA256()))
         key_id = x509.SubjectKeyIdentifier.from_public_key(self.cert_public_key).digest.hex()
         att_root_cert_chain = self.metadata_for_key_id(key_id)["attestationRootCertificates"]

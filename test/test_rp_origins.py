@@ -79,6 +79,19 @@ class TestRelyingPartyOrigins(unittest.TestCase):
         with self.assertRaises(AttributeError):
             setattr(self.rp, "rp_id", None)
 
+    def test_embedded_assertions_require_the_configured_top_origin(self) -> None:
+        self.rp = RelyingPartyManager(
+            "Example", "example.com", self.backend, expected_top_origins={"https://portal.example.org"}
+        )
+        fields = {"origin": "https://example.com", "crossOrigin": True}
+        self.assertTrue(
+            self.ceremony("get", "example.com", **fields, topOrigin="https://portal.example.org")["verified"]
+        )
+        with self.assertRaises(VerificationError):
+            self.ceremony("get", "example.com", **fields, topOrigin="https://other.example.org")
+        with self.assertRaises(VerificationError):
+            self.ceremony("get", "example.com", **fields)
+
     def test_invalid_configuration(self) -> None:
         for rp_id in ("", "https://example.com", "example.com:443", "*.example.com", "faß.de", "a" * 64 + ".com"):
             with self.subTest(rp_id=rp_id), self.assertRaises(ValueError):

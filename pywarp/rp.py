@@ -2,6 +2,8 @@ import hashlib
 import json
 import re
 import secrets
+from collections.abc import Collection
+from urllib.parse import urlsplit
 
 import cbor2
 
@@ -24,13 +26,58 @@ def _verify_challenge(challenge: object, expected: bytes | None) -> None:
         raise VerificationError("Ceremony challenge does not match")
 
 
+def _ascii_hostname(hostname: str) -> str:
+    if not hostname or not hostname.isascii() or not all(c.isalnum() or c in ".-" for c in hostname):
+        raise ValueError("Configure the ASCII DNS hostname, using punycode for internationalized names")
+    # With ASCII input the standard codec checks label lengths without remapping Unicode characters.
+    return hostname.encode("idna").decode("ascii").lower()
+
+
 class RelyingPartyManager:
+    """Configure the RP ID and allowed web origins from trusted application settings.
+
+    Use the browser's ASCII hostname (punycode for internationalized domains).
+    The default expected origin is `https://<rp_id>`. To serve multiple origins or
+    a non-default port, provide their serialized HTTPS origins in `expected_origins`.
+    Cross-origin frames are unsupported.
+    """
+
     def __init__(
-        self, rp_name: str, rp_id: str | None = None, credential_storage_backend: CredentialStorageBackend | None = None
+        self,
+        rp_name: str,
+        rp_id: str,
+        credential_storage_backend: CredentialStorageBackend | None = None,
+        *,
+        expected_origins: Collection[str] | None = None,
     ) -> None:
         self.storage_backend = credential_storage_backend
         self.rp_name = rp_name
-        self.rp_id = rp_id
+        self._rp_id = _ascii_hostname(rp_id)
+        origins = (f"https://{self.rp_id}",) if expected_origins is None else expected_origins
+        self._expected_origins = frozenset(origins)
+        if not self._expected_origins:
+            raise ValueError("At least one expected origin is required")
+        for origin in self._expected_origins:
+            parts = urlsplit(origin)
+            if parts.scheme != "https" or not parts.hostname:
+                raise ValueError("Expected a serialized HTTPS origin")
+            hostname = _ascii_hostname(parts.hostname)
+            port = "" if parts.port in (None, 443) else f":{parts.port}"
+            if origin != f"https://{hostname}{port}":
+                raise ValueError("Expected a serialized HTTPS origin")
+
+    @property
+    def rp_id(self) -> str:
+        return self._rp_id
+
+    def _verify_rp_binding(self, client_data: dict[str, object], auth_data: AuthenticatorData) -> None:
+        origin = client_data.get("origin")
+        if not isinstance(origin, str) or origin not in self._expected_origins:
+            raise VerificationError("Unexpected WebAuthn origin")
+        if client_data.get("crossOrigin", False) is not False or "topOrigin" in client_data:
+            raise VerificationError("Cross-origin WebAuthn ceremonies are unsupported")
+        if auth_data.rp_id_hash != hashlib.sha256(self.rp_id.encode("ascii")).digest():
+            raise VerificationError("Unexpected authenticator RP ID hash")
 
     def _require_storage_backend(self) -> CredentialStorageBackend:
         if self.storage_backend is None:
@@ -78,6 +125,7 @@ class RelyingPartyManager:
 
         options: dict[str, object] = {
             "challenge": challenge,
+            "rpId": self.rp_id,
             "timeout": 60 * 1000,
             "allowCredentials": [{"type": "public-key", "id": b64_encode(credential.id)}],
         }
@@ -100,12 +148,8 @@ class RelyingPartyManager:
         backend = self._require_storage_backend()
         expect_challenge = backend.get_challenge_for_user(email=email_address, type="registration")
         _verify_challenge(client_data.get("challenge"), expect_challenge)
-        print("expect RP ID:", self.rp_id)
-        if self.rp_id and client_data.get("origin") != "https://" + self.rp_id:
-            raise VerificationError("Unexpected registration origin")
-        # Verify that the value of C.origin matches the Relying Party's origin.
-        # Verify that the RP ID hash in authData is indeed the SHA-256 hash of the RP ID expected by the RP.
         authenticator_data = AuthenticatorData(authenticator_attestation_response["authData"])
+        self._verify_rp_binding(client_data, authenticator_data)
         if not authenticator_data.user_present:
             raise VerificationError("Registration requires user presence")
         # If user verification is required for this registration,
@@ -142,12 +186,8 @@ class RelyingPartyManager:
         backend = self._require_storage_backend()
         expect_challenge = backend.get_challenge_for_user(email=email_address, type="authentication")
         _verify_challenge(client_data.get("challenge"), expect_challenge)
-        print("expect RP ID:", self.rp_id)
-        if self.rp_id and client_data.get("origin") != "https://" + self.rp_id:
-            raise VerificationError("Unexpected authentication origin")
-        # Verify that the value of C.origin matches the Relying Party's origin.
-        # Verify that the RP ID hash in authData is indeed the SHA-256 hash of the RP ID expected by the RP.
         auth_data = AuthenticatorData(authenticator_data)
+        self._verify_rp_binding(client_data, auth_data)
         if not auth_data.user_present:
             raise VerificationError("Authentication requires user presence")
         credential = backend.get_credential_by_email(email_address)

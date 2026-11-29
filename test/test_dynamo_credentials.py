@@ -2,22 +2,22 @@ import base64
 import unittest
 from unittest.mock import call, patch
 
-import cbor2
 from pynamodb.exceptions import UpdateError, VerboseClientError
 from pynamodb.expressions.operand import Path
 
 from pywarp import Credential, VerificationError
 from pywarp.backends import DynamoBackend
+from test import make_ec_credential
 
 
 class TestDynamoCredentials(unittest.TestCase):
     email = "owner@example.org"
     legacy_id = b"old"
     sibling_id = b"sibling"
-    legacy_key = cbor2.dumps({1: 3, 3: -257, -1: b"legacy", -2: b"e"})
-    sibling_key = cbor2.dumps({1: 3, 3: -257, -1: b"sibling", -2: b"e"})
 
     def setUp(self) -> None:
+        self.legacy_key = bytes(make_ec_credential(self.legacy_id)[0].public_key)
+        self.sibling_key = bytes(make_ec_credential(self.sibling_id)[0].public_key)
         with patch("pynamodb.models.Model.create_table"):
             self.backend = DynamoBackend()
         self.model = self.backend.UserModel

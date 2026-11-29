@@ -42,6 +42,18 @@ class Algorithms(IntEnum):
     ES256 = -7
     ES384 = -35
     ES512 = -36
+    RS256 = -257
+    EdDSA = -8
+    Ed448 = -53
+
+
+AlgorithmCurveIds: dict[int, int] = {
+    Algorithms.ES256: 1,
+    Algorithms.ES384: 2,
+    Algorithms.ES512: 3,
+    Algorithms.EdDSA: 6,
+    Algorithms.Ed448: 7,
+}
 
 
 SignatureAlgorithms: dict[int, type[hashes.HashAlgorithm]] = {

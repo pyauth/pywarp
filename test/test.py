@@ -15,14 +15,14 @@ from cryptography.hazmat.primitives.asymmetric import ec
 sys.path.insert(0, os.path.abspath(os.path.join(os.path.dirname(__file__), "..")))
 
 from pywarp import Credential, RelyingPartyManager, VerificationError  # noqa:E402
-from pywarp.backends import Challenge, CredentialStorageBackend, DynamoBackend  # noqa:E402
+from pywarp.backends import Challenge, ChallengeAccount, CredentialStorageBackend, DynamoBackend  # noqa:E402
 from pywarp.cose import Algorithms, EC2Params, KeyTypes, Params  # noqa:E402
 
 
 class MemoryBackend(CredentialStorageBackend):
     def __init__(self) -> None:
         self.credentials: dict[str, dict[bytes, Credential]] = {}
-        self.challenges: dict[bytes, tuple[Challenge, str, datetime]] = {}
+        self.challenges: dict[bytes, tuple[Challenge, ChallengeAccount, datetime]] = {}
         self.lock = Lock()
 
     def get_credential_ids_for_user(self, email: str) -> list[bytes]:
@@ -55,25 +55,25 @@ class MemoryBackend(CredentialStorageBackend):
             del credentials[expected_credential_id]
             credentials[credential.id] = credential
 
-    def save_challenge(self, challenge: Challenge, *, email: str, expires_at: datetime) -> None:
+    def save_challenge(self, challenge: Challenge, *, account: ChallengeAccount, expires_at: datetime) -> None:
         with self.lock:
             if challenge.value in self.challenges:
                 raise VerificationError("Challenge already exists")
-            self.challenges[challenge.value] = (challenge, email, expires_at)
+            self.challenges[challenge.value] = (challenge, account, expires_at)
 
-    def _account_for(self, challenge: Challenge) -> str:
+    def _account_for(self, challenge: Challenge) -> ChallengeAccount:
         record = self.challenges.get(challenge.value)
         if record is None or record[0] != challenge or record[2] <= datetime.now(timezone.utc):
             raise VerificationError("Invalid or expired challenge")
         return record[1]
 
-    def get_challenge_account(self, challenge: Challenge) -> str:
+    def get_challenge_account(self, challenge: Challenge) -> ChallengeAccount:
         with self.lock:
             return self._account_for(challenge)
 
     def consume_challenge(self, challenge: Challenge, *, email: str) -> None:
         with self.lock:
-            if self._account_for(challenge) != email:
+            if self._account_for(challenge).email != email:
                 raise VerificationError("Invalid challenge account")
             del self.challenges[challenge.value]
 

@@ -68,7 +68,8 @@ class RelyingPartyManager:
     Use the browser's ASCII hostname (punycode for internationalized domains).
     The default expected origin is `https://<rp_id>`. To serve multiple origins or
     a non-default port, provide their serialized HTTPS origins in `expected_origins`.
-    Cross-origin frames are unsupported.
+    To allow an embedded ceremony, configure its expected top-level origins.
+    Older clients that omit topOrigin require a separate opt-in.
     """
 
     challenge_lifetime = timedelta(seconds=60)
@@ -81,15 +82,19 @@ class RelyingPartyManager:
         credential_storage_backend: CredentialStorageBackend | None = None,
         *,
         expected_origins: Collection[str] | None = None,
+        expected_top_origins: Collection[str] = (),
+        allow_cross_origin_without_top_origin: bool = False,
     ) -> None:
         self.storage_backend = credential_storage_backend
         self.rp_name = rp_name
         self._rp_id = _ascii_hostname(rp_id)
         origins = (f"https://{self.rp_id}",) if expected_origins is None else expected_origins
         self._expected_origins = frozenset(origins)
+        self._expected_top_origins = frozenset(expected_top_origins)
+        self._allow_cross_origin_without_top_origin = allow_cross_origin_without_top_origin
         if not self._expected_origins:
             raise ValueError("At least one expected origin is required")
-        for origin in self._expected_origins:
+        for origin in self._expected_origins | self._expected_top_origins:
             parts = urlsplit(origin)
             if parts.scheme != "https" or not parts.hostname:
                 raise ValueError("Expected a serialized HTTPS origin")
@@ -106,8 +111,15 @@ class RelyingPartyManager:
         origin = client_data.get("origin")
         if not isinstance(origin, str) or origin not in self._expected_origins:
             raise VerificationError("Unexpected WebAuthn origin")
-        if client_data.get("crossOrigin", False) is not False or "topOrigin" in client_data:
-            raise VerificationError("Cross-origin WebAuthn ceremonies are unsupported")
+        cross_origin = client_data.get("crossOrigin", False)
+        if not isinstance(cross_origin, bool):
+            raise VerificationError("Cross-origin indicator must be a boolean")
+        if "topOrigin" in client_data:
+            top_origin = client_data["topOrigin"]
+            if not cross_origin or not isinstance(top_origin, str) or top_origin not in self._expected_top_origins:
+                raise VerificationError("Cross-origin topOrigin is not authorized")
+        elif cross_origin and not self._allow_cross_origin_without_top_origin:
+            raise VerificationError("Cross-origin ceremony requires an authorized topOrigin")
         if auth_data.rp_id_hash != hashlib.sha256(self.rp_id.encode("ascii")).digest():
             raise VerificationError("Unexpected authenticator RP ID hash")
 

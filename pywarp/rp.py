@@ -3,6 +3,7 @@ import json
 import re
 import secrets
 from collections.abc import Collection
+from datetime import datetime, timedelta, timezone
 from urllib.parse import urlsplit
 
 import cbor2
@@ -10,21 +11,19 @@ import idna
 
 from .attestation import FIDOU2FAttestationStatement
 from .authenticators import AuthenticatorData
-from .backends import CredentialStorageBackend
+from .backends import Challenge, CredentialStorageBackend
 from .cose import Algorithms
 from .exceptions import VerificationError
 from .util import b64_encode, b64url_decode
 
 
-def _verify_challenge(challenge: object, expected: bytes | None) -> None:
-    if not isinstance(challenge, str) or not expected:
+def _decode_challenge(challenge: object) -> bytes:
+    if not isinstance(challenge, str):
         raise VerificationError("Missing or invalid ceremony challenge")
     try:
-        response_challenge = b64url_decode(challenge)
+        return b64url_decode(challenge)
     except ValueError as exc:
         raise VerificationError("Invalid challenge encoding") from exc
-    if not secrets.compare_digest(response_challenge, expected):
-        raise VerificationError("Ceremony challenge does not match")
 
 
 class RelyingPartyManager:
@@ -34,6 +33,8 @@ class RelyingPartyManager:
     a non-default port, provide their serialized HTTPS origins in `expected_origins`.
     Cross-origin frames are unsupported.
     """
+
+    challenge_lifetime = timedelta(seconds=60)
 
     def __init__(
         self,
@@ -78,13 +79,13 @@ class RelyingPartyManager:
         return self.storage_backend
 
     def get_registration_options(
-        self, email: str, display_name: str | None = None, icon: str | None = None
+        self, email: str, display_name: str | None = None, icon: str | None = None, *, session_id: str
     ) -> dict[str, object]:
         "Get challenge parameters that will be passed to the user agent's navigator.credentials.get() method"
-        challenge = secrets.token_bytes(32)
+        challenge = Challenge.for_session(secrets.token_bytes(32), session_id, "registration")
 
         options: dict[str, object] = {
-            "challenge": b64_encode(challenge),
+            "challenge": b64_encode(challenge.value),
             "rp": {
                 "name": self.rp_name,
                 "id": self.rp_id,
@@ -100,34 +101,38 @@ class RelyingPartyManager:
                 {"type": "public-key", "alg": Algorithms.ES384},
                 {"type": "public-key", "alg": Algorithms.ES512},
             ],
-            "timeout": 60 * 1000,
+            "timeout": int(self.challenge_lifetime.total_seconds() * 1000),
             "excludeCredentials": [],
             "attestation": "direct",
             "extensions": {"loc": True},
         }
 
-        self._require_storage_backend().save_challenge_for_user(email=email, challenge=challenge, type="registration")
+        self._require_storage_backend().save_challenge(
+            challenge, email=email, expires_at=datetime.now(timezone.utc) + self.challenge_lifetime
+        )
         return options
 
-    def get_authentication_options(self, email: str) -> dict[str, object]:
+    def get_authentication_options(self, email: str, *, session_id: str) -> dict[str, object]:
         backend = self._require_storage_backend()
         credential = backend.get_credential_by_email(email)
         if credential.id is None:
             raise TypeError("The stored credential is missing its ID")
-        challenge = secrets.token_bytes(32)
+        challenge = Challenge.for_session(secrets.token_bytes(32), session_id, "authentication")
 
         options: dict[str, object] = {
-            "challenge": challenge,
+            "challenge": challenge.value,
             "rpId": self.rp_id,
-            "timeout": 60 * 1000,
+            "timeout": int(self.challenge_lifetime.total_seconds() * 1000),
             "allowCredentials": [{"type": "public-key", "id": b64_encode(credential.id)}],
         }
 
-        backend.save_challenge_for_user(email=email, challenge=challenge, type="authentication")
+        backend.save_challenge(challenge, email=email, expires_at=datetime.now(timezone.utc) + self.challenge_lifetime)
         return options
 
     # https://www.w3.org/TR/webauthn/#registering-a-new-credential
-    def register(self, client_data_json: bytes, attestation_object: bytes, email: bytes) -> dict[str, bool]:
+    def register(
+        self, client_data_json: bytes, attestation_object: bytes, email: bytes, *, session_id: str
+    ) -> dict[str, bool]:
         "Store the credential public key and related metadata on the server using the associated storage backend"
         authenticator_attestation_response = cbor2.loads(attestation_object)
         email_address = email.decode()
@@ -139,8 +144,9 @@ class RelyingPartyManager:
             raise VerificationError("Expected a registration response")
         print("client data", client_data)
         backend = self._require_storage_backend()
-        expect_challenge = backend.get_challenge_for_user(email=email_address, type="registration")
-        _verify_challenge(client_data.get("challenge"), expect_challenge)
+        challenge = Challenge.for_session(_decode_challenge(client_data.get("challenge")), session_id, "registration")
+        if backend.get_challenge_account(challenge) != email_address:
+            raise VerificationError("Challenge belongs to another account")
         authenticator_data = AuthenticatorData(authenticator_attestation_response["authData"])
         self._verify_rp_binding(client_data, authenticator_data)
         if not authenticator_data.user_present:
@@ -154,6 +160,7 @@ class RelyingPartyManager:
             authenticator_data, rp_id_hash=authenticator_data.rp_id_hash, client_data_hash=client_data_hash
         )
         credential = attestation.credential
+        backend.consume_challenge(challenge, email=email_address)
         # TODO: ascertain user identity here
         backend.save_credential_for_user(email=email_address, credential=credential)
         return {"registered": True}
@@ -167,6 +174,8 @@ class RelyingPartyManager:
         user_handle: bytes | None,
         raw_id: bytes,
         email: bytes,
+        *,
+        session_id: str,
     ) -> dict[str, bool]:
         "Ascertain the validity of credentials supplied by the client user agent via navigator.credentials.get()"
         email_address = email.decode()
@@ -177,8 +186,9 @@ class RelyingPartyManager:
         if not isinstance(client_data, dict) or client_data.get("type") != "webauthn.get":
             raise VerificationError("Expected an authentication response")
         backend = self._require_storage_backend()
-        expect_challenge = backend.get_challenge_for_user(email=email_address, type="authentication")
-        _verify_challenge(client_data.get("challenge"), expect_challenge)
+        challenge = Challenge.for_session(_decode_challenge(client_data.get("challenge")), session_id, "authentication")
+        if backend.get_challenge_account(challenge) != email_address:
+            raise VerificationError("Challenge belongs to another account")
         auth_data = AuthenticatorData(authenticator_data)
         self._verify_rp_binding(client_data, auth_data)
         if not auth_data.user_present:
@@ -186,4 +196,5 @@ class RelyingPartyManager:
         credential = backend.get_credential_by_email(email_address)
         credential.verify(signature, auth_data.raw_auth_data + client_data_hash)
         # signature counter check
+        backend.consume_challenge(challenge, email=email_address)
         return {"verified": True}

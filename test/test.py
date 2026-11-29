@@ -28,8 +28,11 @@ class MemoryBackend(CredentialStorageBackend):
     def get_credential_by_email(self, email: str) -> Credential:
         return self.credentials[email]
 
-    def save_credential_for_user(self, email: str, credential: Credential) -> None:
-        self.credentials[email] = credential
+    def add_credential_for_user(self, email: str, credential: Credential) -> None:
+        with self.lock:
+            if email in self.credentials:
+                raise ValueError("Account already has a credential")
+            self.credentials[email] = credential
 
     def save_challenge(self, challenge: Challenge, *, email: str, expires_at: datetime) -> None:
         with self.lock:
@@ -56,8 +59,13 @@ class MemoryBackend(CredentialStorageBackend):
 
 class TestPyWARP(unittest.TestCase):
     def test_pywarp(self) -> None:
-        rp = RelyingPartyManager(__name__, "example.com", credential_storage_backend=MemoryBackend())
-        opts = rp.get_registration_options(email="x", session_id="session")
+        rp = RelyingPartyManager(
+            __name__,
+            "example.com",
+            credential_storage_backend=MemoryBackend(),
+            enrollment_account_for_session=lambda session: "x@example.com",
+        )
+        opts = rp.get_registration_options(session_id="session")
         self.assertIsNotNone(opts)
 
     def test_verify_ec_credential(self) -> None:

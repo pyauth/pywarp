@@ -2,7 +2,7 @@ import hashlib
 import json
 import re
 import secrets
-from collections.abc import Collection
+from collections.abc import Callable, Collection
 from datetime import datetime, timedelta, timezone
 from urllib.parse import urlsplit
 
@@ -43,9 +43,11 @@ class RelyingPartyManager:
         credential_storage_backend: CredentialStorageBackend | None = None,
         *,
         expected_origins: Collection[str] | None = None,
+        enrollment_account_for_session: Callable[[str], str | None] | None = None,
     ) -> None:
         self.storage_backend = credential_storage_backend
         self.rp_name = rp_name
+        self._enrollment_account_for_session = enrollment_account_for_session
         self._rp_id = idna.encode(rp_id, uts46=True, std3_rules=True).decode("ascii")
         origins = (f"https://{self.rp_id}",) if expected_origins is None else expected_origins
         self._expected_origins = frozenset(origins)
@@ -78,11 +80,25 @@ class RelyingPartyManager:
             raise AttributeError("A credential storage backend is required")
         return self.storage_backend
 
+    def _authorized_enrollment_account(self, session_id: str) -> str:
+        if self._enrollment_account_for_session is None:
+            raise ValueError("Configure an account resolver before starting enrollment")
+        email = self._enrollment_account_for_session(session_id)
+        if not email:
+            raise VerificationError("The session is not authorized to enroll a credential")
+        return email
+
     def get_registration_options(
-        self, email: str, display_name: str | None = None, icon: str | None = None, *, session_id: str
+        self, *, session_id: str, display_name: str | None = None, icon: str | None = None
     ) -> dict[str, object]:
-        "Get challenge parameters that will be passed to the user agent's navigator.credentials.get() method"
+        """Start enrollment for the account the application has authorized in this server-side session.
+
+        Configure enrollment_account_for_session to return the verified account email, or None to deny
+        enrollment. The resolver is called at issuance and completion. For a new account, establish
+        ownership before authorizing its first credential.
+        """
         challenge = Challenge.for_session(secrets.token_bytes(32), session_id, "registration")
+        email = self._authorized_enrollment_account(session_id)
 
         options: dict[str, object] = {
             "challenge": b64_encode(challenge.value),
@@ -130,14 +146,9 @@ class RelyingPartyManager:
         return options
 
     # https://www.w3.org/TR/webauthn/#registering-a-new-credential
-    def register(
-        self, client_data_json: bytes, attestation_object: bytes, email: bytes, *, session_id: str
-    ) -> dict[str, bool]:
+    def register(self, client_data_json: bytes, attestation_object: bytes, *, session_id: str) -> dict[str, bool]:
         "Store the credential public key and related metadata on the server using the associated storage backend"
         authenticator_attestation_response = cbor2.loads(attestation_object)
-        email_address = email.decode()
-        if not re.match(r"[^@]+@[^@]+\.[^@]+", email_address):
-            raise VerificationError("Invalid email address")
         client_data_hash = hashlib.sha256(client_data_json).digest()
         client_data = json.loads(client_data_json)
         if not isinstance(client_data, dict) or client_data.get("type") != "webauthn.create":
@@ -145,8 +156,9 @@ class RelyingPartyManager:
         print("client data", client_data)
         backend = self._require_storage_backend()
         challenge = Challenge.for_session(_decode_challenge(client_data.get("challenge")), session_id, "registration")
-        if backend.get_challenge_account(challenge) != email_address:
-            raise VerificationError("Challenge belongs to another account")
+        email_address = backend.get_challenge_account(challenge)
+        if self._authorized_enrollment_account(session_id) != email_address:
+            raise VerificationError("The session no longer authorizes enrollment for this account")
         authenticator_data = AuthenticatorData(authenticator_attestation_response["authData"])
         self._verify_rp_binding(client_data, authenticator_data)
         if not authenticator_data.user_present:
@@ -161,8 +173,7 @@ class RelyingPartyManager:
         )
         credential = attestation.credential
         backend.consume_challenge(challenge, email=email_address)
-        # TODO: ascertain user identity here
-        backend.save_credential_for_user(email=email_address, credential=credential)
+        backend.add_credential_for_user(email=email_address, credential=credential)
         return {"registered": True}
 
     # https://www.w3.org/TR/webauthn/#verifying-assertion

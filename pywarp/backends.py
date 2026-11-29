@@ -38,7 +38,12 @@ class CredentialStorageBackend:
     def get_credential_by_email(self, email: str) -> Credential:
         raise NotImplementedError()
 
-    def save_credential_for_user(self, email: str, credential: Credential) -> None:
+    def add_credential_for_user(self, email: str, credential: Credential) -> None:
+        """Atomically enroll the first credential. Reject a second enrollment for the account."""
+        raise NotImplementedError()
+
+    def replace_credential_for_user(self, email: str, credential: Credential, *, expected_credential_id: bytes) -> None:
+        """Replace the expected key after the application has separately authorized account recovery or rotation."""
         raise NotImplementedError()
 
     def save_challenge(self, challenge: Challenge, *, email: str, expires_at: datetime) -> None:
@@ -93,23 +98,40 @@ class DynamoBackend(CredentialStorageBackend):
             read_capacity_units=1, write_capacity_units=1, wait=True, ignore_update_ttl_errors=True
         )
 
-    def upsert(self, email: str, **values: bytes | None) -> None:
-        try:
-            user = self.UserModel.get(email)
-            attributes = self.UserModel.get_attributes()
-            user.update(actions=[attributes[k].set(v) for k, v in values.items()])
-        except self.UserModel.DoesNotExist:
-            user = self.UserModel(email)
-            for k, v in values.items():
-                setattr(user, k, v)
-            user.save()
-
     def get_credential_by_email(self, email: str) -> Credential:
         user = self.UserModel.get(email)
         return Credential(credential_id=user.credential_id, credential_public_key=user.credential_public_key)
 
-    def save_credential_for_user(self, email: str, credential: Credential) -> None:
-        self.upsert(email, credential_id=credential.id, credential_public_key=bytes(credential.public_key))
+    def add_credential_for_user(self, email: str, credential: Credential) -> None:
+        self._write_credential(email, credential, expected_credential_id=None)
+
+    def replace_credential_for_user(self, email: str, credential: Credential, *, expected_credential_id: bytes) -> None:
+        if not expected_credential_id:
+            raise ValueError("The current credential ID is required for replacement")
+        self._write_credential(email, credential, expected_credential_id=expected_credential_id)
+
+    def _write_credential(self, email: str, credential: Credential, *, expected_credential_id: bytes | None) -> None:
+        from pynamodb.exceptions import UpdateError
+
+        if not credential.id:
+            raise ValueError("The new credential must have an ID")
+        model = self.UserModel
+        if expected_credential_id is None:
+            condition = model.credential_id.does_not_exist() & model.credential_public_key.does_not_exist()
+        else:
+            condition = model.credential_id == expected_credential_id
+        try:
+            model(email).update(
+                actions=[
+                    model.credential_id.set(credential.id),
+                    model.credential_public_key.set(bytes(credential.public_key)),
+                ],
+                condition=condition,
+            )
+        except UpdateError as exc:
+            if exc.cause_response_code == "ConditionalCheckFailedException":
+                raise ValueError("The account credential changed or already exists") from exc
+            raise
 
     def save_challenge(self, challenge: Challenge, *, email: str, expires_at: datetime) -> None:
         self.ChallengeModel(

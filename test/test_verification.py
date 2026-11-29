@@ -17,7 +17,12 @@ class TestVerification(unittest.TestCase):
     def test_ceremony_checks(self) -> None:
         backend = Mock(spec=CredentialStorageBackend)
         rp_id = "example.com"
-        manager = RelyingPartyManager("Example", rp_id=rp_id, credential_storage_backend=backend)
+        manager = RelyingPartyManager(
+            "Example",
+            rp_id=rp_id,
+            credential_storage_backend=backend,
+            enrollment_account_for_session=lambda session: "user@example.com",
+        )
         challenge = bytes(range(32))
 
         def lookup(attempt: Challenge) -> str:
@@ -49,10 +54,10 @@ class TestVerification(unittest.TestCase):
                     with self.assertRaises(VerificationError):
                         if ceremony == "webauthn.create":
                             attestation = cbor2.dumps({"fmt": "fido-u2f", "authData": auth_data})
-                            manager.register(client_data, attestation, email, session_id="session")
+                            manager.register(client_data, attestation, session_id="session")
                         else:
                             manager.verify(auth_data, client_data, b"", None, b"id", email, session_id="session")
-                    backend.save_credential_for_user.assert_not_called()
+                    backend.add_credential_for_user.assert_not_called()
                     backend.get_credential_by_email.assert_not_called()
 
     def test_u2f_certificate_count(self) -> None:

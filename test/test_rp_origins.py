@@ -16,7 +16,9 @@ class TestRelyingPartyOrigins(unittest.TestCase):
         self.backend = Mock(spec=CredentialStorageBackend)
         self.backend.get_challenge_account.return_value = "user@example.com"
         self.backend.get_credential_by_email.return_value = Mock(spec=Credential, id=b"credential")
-        self.rp = RelyingPartyManager("Example", "example.com", self.backend)
+        self.rp = RelyingPartyManager(
+            "Example", "example.com", self.backend, enrollment_account_for_session=lambda session: "user@example.com"
+        )
 
     def ceremony(self, kind: str, rp_id: str, **client_fields: object) -> dict[str, bool]:
         client_data = json.dumps(
@@ -25,7 +27,7 @@ class TestRelyingPartyOrigins(unittest.TestCase):
         auth_data = struct.pack(">32sBI", hashlib.sha256(rp_id.encode()).digest(), 1, 0)
         if kind == "create":
             attestation = cbor2.dumps({"fmt": "fido-u2f", "authData": auth_data, "attStmt": {}})
-            return self.rp.register(client_data, attestation, b"user@example.com", session_id="session")
+            return self.rp.register(client_data, attestation, session_id="session")
         return self.rp.verify(
             auth_data, client_data, b"signature", None, b"credential", b"user@example.com", session_id="session"
         )
@@ -47,12 +49,18 @@ class TestRelyingPartyOrigins(unittest.TestCase):
                     self.assertRaisesRegex(VerificationError, error),
                 ):
                     self.ceremony(kind, rp_id, **fields)
-        self.backend.save_credential_for_user.assert_not_called()
+        self.backend.add_credential_for_user.assert_not_called()
         self.backend.get_credential_by_email.assert_not_called()
 
     def test_configured_origins_and_rp_id(self) -> None:
         origins = {"https://login.example.com", "https://accounts.example.com:8443"}
-        self.rp = RelyingPartyManager("Example", "example.com", self.backend, expected_origins=origins)
+        self.rp = RelyingPartyManager(
+            "Example",
+            "example.com",
+            self.backend,
+            expected_origins=origins,
+            enrollment_account_for_session=lambda session: "user@example.com",
+        )
         for origin in origins:
             with self.subTest(origin=origin):
                 self.assertEqual(
@@ -64,7 +72,7 @@ class TestRelyingPartyOrigins(unittest.TestCase):
         with self.assertRaisesRegex(VerificationError, "origin"):
             self.ceremony("get", "example.com", origin="https://example.com")
         self.assertEqual(
-            self.rp.get_registration_options("user@example.com", session_id="session")["rp"],
+            self.rp.get_registration_options(session_id="session")["rp"],
             {"id": "example.com", "name": "Example"},
         )
         self.assertEqual(

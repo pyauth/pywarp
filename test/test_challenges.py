@@ -23,18 +23,13 @@ class TestChallenges(unittest.TestCase):
 
     def setUp(self) -> None:
         self.backend = MemoryBackend()
-        self.rp = RelyingPartyManager(
-            "test",
-            "example.com",
-            credential_storage_backend=self.backend,
-            account_resolver=lambda session: self.email,
-        )
+        self.rp = RelyingPartyManager("test", "example.com", credential_storage_backend=self.backend)
         self.credential = Mock(spec=Credential)
         self.credential.id = b"credential"
         self.backend.add_credential_for_user(self.email, self.credential)
 
     def registration_challenge(self) -> bytes:
-        options = self.rp.get_registration_options(session_id=self.session)
+        options = self.rp.get_registration_options(self.email, session_id=self.session)
         challenge = options["challenge"]
         assert isinstance(challenge, str)
         return base64.b64decode(challenge)
@@ -75,7 +70,7 @@ class TestChallenges(unittest.TestCase):
 
     def test_empty_session(self) -> None:
         with self.assertRaises(VerificationError):
-            self.rp.get_registration_options(session_id="")
+            self.rp.get_registration_options(self.email, session_id="")
         self.assertFalse(self.backend.challenges)
 
     def test_concurrent_authentication_completes_once(self) -> None:
@@ -107,7 +102,8 @@ class TestChallenges(unittest.TestCase):
         ):
             statement.return_value.validate.side_effect = validate
             attempts = [
-                pool.submit(self.rp.register, client_data, attestation, session_id=self.session) for _ in range(2)
+                pool.submit(self.rp.register, client_data, attestation, self.email.encode(), session_id=self.session)
+                for _ in range(2)
             ]
         results = [attempt.exception() for attempt in attempts]
         self.assertEqual(results.count(None), 1)

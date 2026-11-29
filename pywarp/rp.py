@@ -1,7 +1,8 @@
 import hashlib
 import json
+import re
 import secrets
-from collections.abc import Callable, Collection
+from collections.abc import Collection
 from datetime import datetime, timedelta, timezone
 from typing import Literal, TypedDict
 from urllib.parse import urlsplit
@@ -62,11 +63,9 @@ class RelyingPartyManager:
         credential_storage_backend: CredentialStorageBackend | None = None,
         *,
         expected_origins: Collection[str] | None = None,
-        account_resolver: Callable[[str], str | None] | None = None,
     ) -> None:
         self.storage_backend = credential_storage_backend
         self.rp_name = rp_name
-        self._account_resolver = account_resolver
         self._rp_id = _ascii_hostname(rp_id)
         origins = (f"https://{self.rp_id}",) if expected_origins is None else expected_origins
         self._expected_origins = frozenset(origins)
@@ -99,25 +98,11 @@ class RelyingPartyManager:
             raise AttributeError("A credential storage backend is required")
         return self.storage_backend
 
-    def _authorized_enrollment_account(self, session_id: str) -> str:
-        if self._account_resolver is None:
-            raise ValueError("Configure an account resolver before starting enrollment")
-        email = self._account_resolver(session_id)
-        if not email:
-            raise VerificationError("The session is not authorized to enroll a credential")
-        return email
-
     def get_registration_options(
-        self, *, session_id: str, display_name: str | None = None, icon: str | None = None
+        self, email: str, display_name: str | None = None, icon: str | None = None, *, session_id: str
     ) -> dict[str, object]:
-        """Start enrollment for the account the application has authorized in this server-side session.
-
-        account_resolver(session_id) must return the verified account email, or None to deny
-        enrollment. The resolver is called at issuance and completion for each key the user adds.
-        For a new account, establish ownership before authorizing its first credential.
-        """
+        """Get the options for registering a credential for the given email."""
         challenge = Challenge.for_session(secrets.token_bytes(32), session_id, "registration")
-        email = self._authorized_enrollment_account(session_id)
         backend = self._require_storage_backend()
         user_handle = backend.get_user_handle(email)
 
@@ -173,9 +158,14 @@ class RelyingPartyManager:
         return options
 
     # https://www.w3.org/TR/webauthn/#registering-a-new-credential
-    def register(self, client_data_json: bytes, attestation_object: bytes, *, session_id: str) -> dict[str, bool]:
+    def register(
+        self, client_data_json: bytes, attestation_object: bytes, email: bytes, *, session_id: str
+    ) -> dict[str, bool]:
         "Store the credential public key and related metadata on the server using the associated storage backend"
         authenticator_attestation_response = cbor2.loads(attestation_object)
+        email_address = email.decode()
+        if not re.match(r"[^@]+@[^@]+\.[^@]+", email_address):
+            raise VerificationError("Invalid email address")
         client_data_hash = hashlib.sha256(client_data_json).digest()
         client_data = json.loads(client_data_json)
         if not isinstance(client_data, dict) or client_data.get("type") != "webauthn.create":
@@ -184,8 +174,8 @@ class RelyingPartyManager:
         backend = self._require_storage_backend()
         challenge = Challenge.for_session(_decode_challenge(client_data.get("challenge")), session_id, "registration")
         account = backend.get_challenge_account(challenge)
-        if self._authorized_enrollment_account(session_id) != account.email:
-            raise VerificationError("The session no longer authorizes enrollment for this account")
+        if account.email != email_address:
+            raise VerificationError("Challenge belongs to another account")
         if account.user_handle != backend.get_user_handle(account.email):
             raise VerificationError("The account user handle has changed")
         authenticator_data = AuthenticatorData(authenticator_attestation_response["authData"])

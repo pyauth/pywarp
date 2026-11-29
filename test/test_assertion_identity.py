@@ -25,9 +25,7 @@ class TestAssertionIdentity(unittest.TestCase):
 
     def setUp(self) -> None:
         self.backend = MemoryBackend()
-        self.rp = RelyingPartyManager(
-            "Example", self.rp_id, self.backend, account_resolver={self.session: self.account}.get
-        )
+        self.rp = RelyingPartyManager("Example", self.rp_id, self.backend)
         credential, self.private_key = make_ec_credential(self.credential_id)
         self.backend.add_credential_for_user(self.account, credential)
 
@@ -60,7 +58,7 @@ class TestAssertionIdentity(unittest.TestCase):
                 self.subTest(handle=handle),
                 patch.object(self.backend, "get_user_handle", return_value=b"account-handle"),
             ):
-                registration = self.rp.get_registration_options(session_id=self.session)
+                registration = self.rp.get_registration_options(self.account, session_id=self.session)
                 user = registration["user"]
                 assert isinstance(user, dict)
                 self.assertEqual(base64.b64decode(user["id"]), b"account-handle")
@@ -131,7 +129,7 @@ class TestAssertionIdentity(unittest.TestCase):
             self.rp.verify(self.auth_data, client_data, b"", b"new handle", self.credential_id, session_id=self.session)
 
     def test_enrollment_detects_changed_user_handle(self) -> None:
-        options = self.rp.get_registration_options(session_id=self.session)
+        options = self.rp.get_registration_options(self.account, session_id=self.session)
         client_data = json.dumps(
             {"type": "webauthn.create", "origin": "https://" + self.rp_id, "challenge": options["challenge"]}
         ).encode()
@@ -139,7 +137,7 @@ class TestAssertionIdentity(unittest.TestCase):
             patch.object(self.backend, "get_user_handle", return_value=b"new handle"),
             self.assertRaises(VerificationError),
         ):
-            self.rp.register(client_data, cbor2.dumps({}), session_id=self.session)
+            self.rp.register(client_data, cbor2.dumps({}), self.account.encode(), session_id=self.session)
 
     def test_dynamodb_preserves_issued_credentials(self) -> None:
         with patch("pynamodb.models.Model.create_table"):

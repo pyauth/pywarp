@@ -71,6 +71,7 @@ class RelyingPartyManager:
     """
 
     challenge_lifetime = timedelta(seconds=60)
+    challenge_size = 32
 
     def __init__(
         self,
@@ -118,7 +119,7 @@ class RelyingPartyManager:
         self, email: str, display_name: str | None = None, icon: str | None = None, *, session_id: str
     ) -> dict[str, object]:
         """Get the options for registering a credential for the given email."""
-        challenge = Challenge.for_session(secrets.token_bytes(32), session_id, "registration")
+        challenge = Challenge.for_session(secrets.token_bytes(self.challenge_size), session_id, "registration")
         backend = self._require_storage_backend()
         user_handle = backend.get_user_handle(email)
 
@@ -157,7 +158,7 @@ class RelyingPartyManager:
         credential_ids = backend.get_credential_ids_for_user(email)
         if not credential_ids or not all(credential_ids):
             raise VerificationError("No usable credentials for this account")
-        challenge = Challenge.for_session(secrets.token_bytes(32), session_id, "authentication")
+        challenge = Challenge.for_session(secrets.token_bytes(self.challenge_size), session_id, "authentication")
 
         options: dict[str, object] = {
             "challenge": challenge.value,

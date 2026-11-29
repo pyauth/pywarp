@@ -79,7 +79,7 @@ class TestVerification(unittest.TestCase):
             patch("pywarp.fido.metadata.jwt.get_unverified_header", return_value={"alg": "unsupported"}),
             self.assertRaises(VerificationError),
         ):
-            FIDOMetadataClient().metadata_toc
+            FIDOMetadataClient(CertificateTrust(())).metadata_toc
 
     def test_unknown_challenge_type(self) -> None:
         with self.assertRaises(VerificationError):

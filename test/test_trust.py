@@ -1,11 +1,15 @@
+import base64
 import unittest
 from datetime import datetime, timedelta, timezone
+from unittest.mock import patch
 
+import jwt
 from cryptography import x509
-from cryptography.hazmat.primitives import hashes
+from cryptography.hazmat.primitives import hashes, serialization
 from cryptography.hazmat.primitives.asymmetric import ec
 
 from pywarp import CertificateTrust, VerificationError
+from pywarp.fido.metadata import FIDOMetadataClient
 
 
 def make_certificate(
@@ -33,6 +37,29 @@ def make_certificate(
 
 
 class TestCertificateTrust(unittest.TestCase):
+    def test_metadata_uses_configured_signing_root(self) -> None:
+        root = make_certificate("MDS root", ca=True)
+        signer, key = make_certificate("MDS signer", ca=False, issuer=root)
+        other, _ = make_certificate("Different root", ca=True)
+        payload = {
+            "entries": [
+                {
+                    "attestationCertificateKeyIdentifiers": ["id"],
+                    "metadataStatement": {"attestationRootCertificates": []},
+                }
+            ],
+            "nextUpdate": (datetime.now(timezone.utc).date() + timedelta(days=1)).isoformat(),
+            "no": 1,
+        }
+        chain = [base64.b64encode(c.public_bytes(serialization.Encoding.DER)).decode() for c in [signer, root[0]]]
+        token = jwt.encode(payload, key, algorithm="ES256", headers={"x5c": chain})
+        with patch("pywarp.fido.metadata.requests.get") as get:
+            get.return_value.content = token.encode()
+            trusted = FIDOMetadataClient(CertificateTrust((root[0],)))
+            self.assertEqual(trusted.metadata_for_key_id("id"), {"attestationRootCertificates": []})
+            with self.assertRaises(VerificationError):
+                FIDOMetadataClient(CertificateTrust((other,))).metadata_toc
+
     def test_chain_building_and_status(self) -> None:
         root = make_certificate("Root", ca=True)
         intermediate = make_certificate("Intermediate", ca=True, issuer=root)

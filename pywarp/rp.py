@@ -85,7 +85,7 @@ class RelyingPartyManager:
         backend.save_challenge_for_user(email=email, challenge=challenge, type="authentication")
         return options
 
-    # https://www.w3.org/TR/webauthn/#registering-a-new-credential
+    # https://www.w3.org/TR/webauthn-3/#sctn-registering-a-new-credential
     def register(self, client_data_json: bytes, attestation_object: bytes, email: bytes) -> dict[str, bool]:
         "Store the credential public key and related metadata on the server using the associated storage backend"
         authenticator_attestation_response = cbor2.loads(attestation_object)
@@ -121,7 +121,7 @@ class RelyingPartyManager:
         backend.save_credential_for_user(email=email_address, credential=credential)
         return {"registered": True}
 
-    # https://www.w3.org/TR/webauthn/#verifying-assertion
+    # https://www.w3.org/TR/webauthn-3/#sctn-verifying-assertion
     def verify(
         self,
         authenticator_data: bytes,

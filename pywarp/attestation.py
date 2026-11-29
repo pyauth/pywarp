@@ -43,7 +43,7 @@ class FIDOU2FAttestationStatement(AttestationStatement, FIDOMetadataClient):
     def validate(
         self, authenticator_data: AuthenticatorData, rp_id_hash: bytes, client_data_hash: bytes
     ) -> ValidatedAttestation:
-        # See https://www.w3.org/TR/webauthn/#fido-u2f-attestation, "Verification procedure"
+        # See https://www.w3.org/TR/webauthn-3/#sctn-fido-u2f-attestation, "Verification procedure"
         credential = authenticator_data.credential
         if credential is None or credential.id is None:
             raise VerificationError("Missing attested credential or credential ID")

@@ -3,6 +3,8 @@
 import os
 import sys
 import unittest
+from datetime import datetime, timezone
+from threading import Lock
 from unittest.mock import patch
 
 import cbor2
@@ -12,15 +14,16 @@ from cryptography.hazmat.primitives.asymmetric import ec
 
 sys.path.insert(0, os.path.abspath(os.path.join(os.path.dirname(__file__), "..")))
 
-from pywarp import Credential, RelyingPartyManager  # noqa:E402
-from pywarp.backends import CredentialStorageBackend, DynamoBackend  # noqa:E402
+from pywarp import Credential, RelyingPartyManager, VerificationError  # noqa:E402
+from pywarp.backends import Challenge, CredentialStorageBackend, DynamoBackend  # noqa:E402
 from pywarp.cose import Algorithms, EC2Params, KeyTypes, Params  # noqa:E402
 
 
 class MemoryBackend(CredentialStorageBackend):
     def __init__(self) -> None:
         self.credentials: dict[str, Credential] = {}
-        self.challenges: dict[tuple[str, str], bytes] = {}
+        self.challenges: dict[bytes, tuple[Challenge, str, datetime]] = {}
+        self.lock = Lock()
 
     def get_credential_by_email(self, email: str) -> Credential:
         return self.credentials[email]
@@ -28,17 +31,33 @@ class MemoryBackend(CredentialStorageBackend):
     def save_credential_for_user(self, email: str, credential: Credential) -> None:
         self.credentials[email] = credential
 
-    def save_challenge_for_user(self, email: str, challenge: bytes, type: str) -> None:
-        self.challenges[email, type] = challenge
+    def save_challenge(self, challenge: Challenge, *, email: str, expires_at: datetime) -> None:
+        with self.lock:
+            if challenge.value in self.challenges:
+                raise VerificationError("Challenge already exists")
+            self.challenges[challenge.value] = (challenge, email, expires_at)
 
-    def get_challenge_for_user(self, email: str, type: str) -> bytes:
-        return self.challenges[email, type]
+    def _account_for(self, challenge: Challenge) -> str:
+        record = self.challenges.get(challenge.value)
+        if record is None or record[0] != challenge or record[2] <= datetime.now(timezone.utc):
+            raise VerificationError("Invalid or expired challenge")
+        return record[1]
+
+    def get_challenge_account(self, challenge: Challenge) -> str:
+        with self.lock:
+            return self._account_for(challenge)
+
+    def consume_challenge(self, challenge: Challenge, *, email: str) -> None:
+        with self.lock:
+            if self._account_for(challenge) != email:
+                raise VerificationError("Invalid challenge account")
+            del self.challenges[challenge.value]
 
 
 class TestPyWARP(unittest.TestCase):
     def test_pywarp(self) -> None:
         rp = RelyingPartyManager(__name__, "example.com", credential_storage_backend=MemoryBackend())
-        opts = rp.get_registration_options(email="x")
+        opts = rp.get_registration_options(email="x", session_id="session")
         self.assertIsNotNone(opts)
 
     def test_verify_ec_credential(self) -> None:

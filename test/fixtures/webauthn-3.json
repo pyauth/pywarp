@@ -37,7 +37,7 @@
     },
     {
       "name": "16.4",
-      "title": "ES256 Credential with \"crossOrigin\": true in clientDataJSON",
+      "title": "Section 16.4",
       "credentialId": "6e1050c0d2ca2f07c755cb2c66a74c64fa43065c18f938354d9915db2bd5ce57",
       "registration": {
         "challenge": "3be5aacd03537142472340ab5969f240f1d87716e20b6807ac230655fa4b3b49",
@@ -53,7 +53,7 @@
     },
     {
       "name": "16.5",
-      "title": "ES256 Credential with \"topOrigin\" in clientDataJSON",
+      "title": "Section 16.5",
       "credentialId": "b8ad59b996047ab18e2ceb57206c362da57458793481f4a8ebf101c7ca7cc0f1",
       "registration": {
         "challenge": "4e1f4c6198699e33c14f192153f49d7e0e8e3577d5ac416c5f3adc92a41f27e5",

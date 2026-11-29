@@ -12,7 +12,7 @@ from cryptography.hazmat.primitives.asymmetric import ec
 
 from pywarp import RelyingPartyManager, VerificationError, VerifiedAssertion
 from pywarp.backends import Challenge, ChallengeAccount, DynamoBackend
-from pywarp.util import b64url_encode
+from pywarp.util import b64url_decode, b64url_encode
 from test import MemoryBackend, make_ec_credential
 
 
@@ -31,16 +31,13 @@ class TestAssertionIdentity(unittest.TestCase):
 
     def issue(self) -> bytes:
         options = self.rp.get_authentication_options(self.account, session_id=self.session)
-        challenge = options["challenge"]
-        assert isinstance(challenge, bytes)
+        challenge = json.loads(json.dumps(options))["challenge"]
         allowed = options["allowCredentials"]
         assert isinstance(allowed, list)
         self.assertCountEqual(
-            [base64.b64decode(item["id"]) for item in allowed], self.backend.get_credential_ids_for_user(self.account)
+            [b64url_decode(item["id"]) for item in allowed], self.backend.get_credential_ids_for_user(self.account)
         )
-        return json.dumps(
-            {"type": "webauthn.get", "origin": "https://" + self.rp_id, "challenge": b64url_encode(challenge)}
-        ).encode()
+        return json.dumps({"type": "webauthn.get", "origin": "https://" + self.rp_id, "challenge": challenge}).encode()
 
     def authenticate(
         self,
@@ -61,7 +58,7 @@ class TestAssertionIdentity(unittest.TestCase):
                 registration = self.rp.get_registration_options(self.account, session_id=self.session)
                 user = registration["user"]
                 assert isinstance(user, dict)
-                self.assertEqual(base64.b64decode(user["id"]), b"account-handle")
+                self.assertEqual(b64url_decode(user["id"]), b"account-handle")
                 client_data = self.issue()
                 result = self.authenticate(client_data, self.credential_id, self.private_key, handle)
                 self.assertEqual(
@@ -108,8 +105,11 @@ class TestAssertionIdentity(unittest.TestCase):
         self.assertTrue(self.authenticate(codecs.BOM_UTF8 + data, self.credential_id, self.private_key)["verified"])
 
     def test_challenge_uses_unpadded_base64url(self) -> None:
-        data = self.issue()
+        raw = b"\xfb\xff" + bytes(30)
+        with patch("pywarp.rp.secrets.token_bytes", return_value=raw):
+            data = self.issue()
         fields = json.loads(data)
+        self.assertEqual(fields["challenge"], base64.urlsafe_b64encode(raw).decode("ascii").rstrip("="))
         fields["challenge"] += "="
         with self.assertRaisesRegex(VerificationError, "challenge encoding"):
             self.authenticate(json.dumps(fields).encode(), self.credential_id, self.private_key)

@@ -14,7 +14,14 @@ from .authenticators import AuthenticatorData
 from .backends import Challenge, ChallengeAccount, CredentialStorageBackend
 from .cose import Algorithms
 from .exceptions import VerificationError
-from .util import b64_encode, b64url_decode, b64url_encode
+from .util import b64url_decode, b64url_encode
+
+
+class _AuthenticationOptions(TypedDict):
+    challenge: str
+    rpId: str
+    timeout: int
+    allowCredentials: list[dict[str, str]]
 
 
 class VerifiedAssertion(TypedDict):
@@ -52,7 +59,7 @@ def _decode_challenge(challenge: object) -> bytes:
 
 
 def _credential_descriptors(credential_ids: list[bytes]) -> list[dict[str, str]]:
-    return [{"type": "public-key", "id": b64_encode(credential_id)} for credential_id in credential_ids]
+    return [{"type": "public-key", "id": b64url_encode(credential_id)} for credential_id in credential_ids]
 
 
 def _ascii_hostname(hostname: str) -> str:
@@ -130,7 +137,7 @@ class RelyingPartyManager:
                 "id": self.rp_id,
             },
             "user": {
-                "id": b64_encode(user_handle),
+                "id": b64url_encode(user_handle),
                 "name": email,
                 "displayName": display_name if display_name else email,
                 "icon": icon,
@@ -153,15 +160,16 @@ class RelyingPartyManager:
         )
         return options
 
-    def get_authentication_options(self, email: str, *, session_id: str) -> dict[str, object]:
+    def get_authentication_options(self, email: str, *, session_id: str) -> _AuthenticationOptions:
+        """Return browser request options with an unpadded base64url challenge."""
         backend = self._require_storage_backend()
         credential_ids = backend.get_credential_ids_for_user(email)
         if not credential_ids or not all(credential_ids):
             raise VerificationError("No usable credentials for this account")
         challenge = Challenge.for_session(secrets.token_bytes(self.challenge_size), session_id, "authentication")
 
-        options: dict[str, object] = {
-            "challenge": challenge.value,
+        options: _AuthenticationOptions = {
+            "challenge": b64url_encode(challenge.value),
             "rpId": self.rp_id,
             "timeout": int(self.challenge_lifetime.total_seconds() * 1000),
             "allowCredentials": _credential_descriptors(credential_ids),

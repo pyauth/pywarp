@@ -9,6 +9,7 @@ from urllib.parse import urlsplit
 
 import cbor2
 
+from .android import verify_android_key
 from .attestation import FIDOU2FAttestationStatement, verify_packed
 from .authenticators import AuthenticatorData
 from .backends import Challenge, ChallengeAccount, CredentialStorageBackend
@@ -269,6 +270,13 @@ class RelyingPartyManager:
             )
             trust.verify(chain)
             credential = authenticator_data.credential
+        elif fmt == "android-key":
+            credential = verify_android_key(
+                authenticator_attestation_response["attStmt"],
+                auth_data=authenticator_data,
+                client_data_hash=client_data_hash,
+                trust=self._attestation_trust.get("android-key"),
+            )
         else:
             raise VerificationError("Unsupported attestation format")
         if credential.public_key.algorithm not in _CREDENTIAL_ALGORITHMS:

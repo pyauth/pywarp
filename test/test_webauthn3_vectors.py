@@ -92,7 +92,7 @@ class TestWebAuthn3Vectors(unittest.TestCase):
 
     def test_registration(self) -> None:
         root_cert = x509.load_der_x509_certificate(bytes.fromhex(self.fixtures["attestationRootCertificate"]))
-        trust = {fmt: CertificateTrust((root_cert,)) for fmt in ("fido-u2f", "packed", "tpm", "android-key", "apple")}
+        trust = {fmt: CertificateTrust((root_cert,)) for fmt in ("fido-u2f", "packed", "tpm", "android-key")}
         self.assertEqual([v["name"] for v in self.fixtures["vectors"]], [f"16.{n}" for n in range(2, 17)])
         for vector in self.fixtures["vectors"]:
             with self.subTest(section=vector["name"], title=vector["title"]), self.check_vector_origin(vector["name"]):
@@ -101,20 +101,17 @@ class TestWebAuthn3Vectors(unittest.TestCase):
                 registration = vector["registration"]
                 client_data = bytes.fromhex(registration["clientDataJSON"])
                 attestation = bytes.fromhex(registration["attestationObject"])
-                fmt = cbor2.loads(attestation)["fmt"]
                 with published_challenge(rp, registration["challenge"]):
                     rp.get_registration_options(self.email, session_id=self.session)
-                try:
-                    result = rp.register(
-                        client_data, attestation_object=attestation, email=self.email, session_id=self.session
-                    )
-                except VerificationError as exc:
-                    if str(exc) == "Unsupported attestation format" and fmt in {
-                        "android-key",
-                        "apple",
-                    }:
-                        self.skipTest(f"PyWARP does not support {fmt} attestation")
-                    raise
+                if vector["name"] == "16.15":
+                    with self.assertRaisesRegex(VerificationError, "^Unsupported attestation format$"):
+                        rp.register(
+                            client_data, attestation_object=attestation, email=self.email, session_id=self.session
+                        )
+                    self.skipTest("Apple anonymous attestation is unsupported")
+                result = rp.register(
+                    client_data, attestation_object=attestation, email=self.email, session_id=self.session
+                )
                 self.assertTrue(result["registered"])
                 self.assertEqual(
                     backend.get_credential_ids_for_user(self.email), [bytes.fromhex(vector["credentialId"])]

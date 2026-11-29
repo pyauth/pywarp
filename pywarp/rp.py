@@ -17,6 +17,8 @@ from .exceptions import VerificationError
 from .prf import PRFInputs
 from .util import b64url_decode, b64url_encode
 
+_CREDENTIAL_ALGORITHMS = tuple(Algorithms)
+
 
 class _AuthenticationOptions(TypedDict, total=False):
     challenge: str
@@ -150,11 +152,7 @@ class RelyingPartyManager:
                 "displayName": display_name if display_name else email,
                 "icon": icon,
             },
-            "pubKeyCredParams": [
-                {"type": "public-key", "alg": Algorithms.ES256},
-                {"type": "public-key", "alg": Algorithms.ES384},
-                {"type": "public-key", "alg": Algorithms.ES512},
-            ],
+            "pubKeyCredParams": [{"type": "public-key", "alg": alg} for alg in _CREDENTIAL_ALGORITHMS],
             "timeout": int(self.challenge_lifetime.total_seconds() * 1000),
             "excludeCredentials": _credential_descriptors(backend.get_credential_ids_for_user(email)),
             "attestation": "direct",
@@ -225,6 +223,8 @@ class RelyingPartyManager:
             authenticator_data, rp_id_hash=authenticator_data.rp_id_hash, client_data_hash=client_data_hash
         )
         credential = attestation.credential
+        if credential.public_key.algorithm not in _CREDENTIAL_ALGORITHMS:
+            raise VerificationError("Credential algorithm was not offered for this registration")
         backend.consume_challenge(challenge, email=account.email)
         backend.add_credential_for_user(email=account.email, credential=credential)
         return {"registered": True}

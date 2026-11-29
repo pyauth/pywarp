@@ -2,7 +2,7 @@ import hashlib
 import json
 import re
 import secrets
-from collections.abc import Collection
+from collections.abc import Collection, Mapping
 from datetime import datetime, timedelta, timezone
 from typing import Literal, TypedDict
 from urllib.parse import urlsplit
@@ -15,6 +15,7 @@ from .backends import Challenge, ChallengeAccount, CredentialStorageBackend
 from .cose import Algorithms
 from .exceptions import VerificationError
 from .prf import PRFInputs
+from .trust import CertificateTrust
 from .util import b64url_decode, b64url_encode
 
 _CREDENTIAL_ALGORITHMS = tuple(Algorithms)
@@ -91,9 +92,11 @@ class RelyingPartyManager:
         rp_id: str,
         credential_storage_backend: CredentialStorageBackend | None = None,
         expected_origins: Collection[str] | None = None,
+        attestation_trust: Mapping[str, CertificateTrust] | None = None,
     ) -> None:
         self.storage_backend = credential_storage_backend
         self.rp_name = rp_name
+        self._attestation_trust = dict(attestation_trust or {})
         self._rp_id = _ascii_hostname(rp_id)
         origins = (f"https://{self.rp_id}",) if expected_origins is None else expected_origins
         self._expected_origins = frozenset(origins)
@@ -228,7 +231,10 @@ class RelyingPartyManager:
         # verify that the User Verified bit of the flags in authData is set.
         if authenticator_attestation_response.get("fmt") != "fido-u2f":
             raise VerificationError("Unsupported attestation format")
-        att_stmt = FIDOU2FAttestationStatement(authenticator_attestation_response["attStmt"])
+        trust = self._attestation_trust.get("fido-u2f")
+        if trust is None:
+            raise VerificationError("Configure trusted attestation certificates for fido-u2f")
+        att_stmt = FIDOU2FAttestationStatement(authenticator_attestation_response["attStmt"], trust=trust)
         attestation = att_stmt.validate(
             authenticator_data, rp_id_hash=authenticator_data.rp_id_hash, client_data_hash=client_data_hash
         )

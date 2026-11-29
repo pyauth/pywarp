@@ -7,7 +7,7 @@ from unittest.mock import Mock, patch
 
 import cbor2
 
-from pywarp import FIDOU2FAttestationStatement, RelyingPartyManager, VerificationError
+from pywarp import CertificateTrust, FIDOU2FAttestationStatement, RelyingPartyManager, VerificationError
 from pywarp.backends import Challenge, ChallengeAccount, CredentialStorageBackend
 from pywarp.fido.metadata import FIDOMetadataClient
 from pywarp.util import b64url_encode
@@ -71,7 +71,7 @@ class TestVerification(unittest.TestCase):
     def test_u2f_certificate_count(self) -> None:
         for certificates in ([], [b"one", b"two"]):
             with self.subTest(count=len(certificates)), self.assertRaises(VerificationError):
-                FIDOU2FAttestationStatement({"x5c": certificates, "sig": b""})
+                FIDOU2FAttestationStatement({"x5c": certificates, "sig": b""}, trust=CertificateTrust(()))
 
     def test_metadata_algorithm(self) -> None:
         with (

@@ -8,3 +8,4 @@ from .credentials import Credential
 from .exceptions import VerificationError
 from .prf import PRFInputs, PRFOutputs, PRFValues
 from .rp import RelyingPartyManager, VerifiedAssertion
+from .trust import CertificateTrust

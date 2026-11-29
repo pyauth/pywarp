@@ -4,7 +4,7 @@ from pathlib import Path
 
 import cbor2
 
-from pywarp import FIDOU2FAttestationStatement, VerificationError
+from pywarp import CertificateTrust, FIDOU2FAttestationStatement, VerificationError
 from pywarp.authenticators import AuthenticatorData
 
 
@@ -14,7 +14,7 @@ class TestU2FCredential(unittest.TestCase):
         statements = {
             v["name"]: cbor2.loads(bytes.fromhex(v["registration"]["attestationObject"])) for v in fixtures["vectors"]
         }
-        verifier = FIDOU2FAttestationStatement(statements["16.16"]["attStmt"])
+        verifier = FIDOU2FAttestationStatement(statements["16.16"]["attStmt"], trust=CertificateTrust(()))
         for section in ("16.8", "16.10", "16.11"):
             auth = AuthenticatorData(statements[section]["authData"])
             with self.subTest(section=section), self.assertRaisesRegex(VerificationError, "ES256"):

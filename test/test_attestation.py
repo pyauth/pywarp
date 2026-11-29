@@ -5,7 +5,7 @@ from cryptography import x509
 from cryptography.hazmat.primitives import hashes, serialization
 from cryptography.hazmat.primitives.asymmetric import ec
 
-from pywarp import FIDOU2FAttestationStatement, VerificationError
+from pywarp import CertificateTrust, FIDOU2FAttestationStatement, VerificationError
 
 
 class TestAttestation(unittest.TestCase):
@@ -27,7 +27,7 @@ class TestAttestation(unittest.TestCase):
                 )
                 der = certificate.public_bytes(serialization.Encoding.DER)
                 if isinstance(curve, ec.SECP256R1):
-                    FIDOU2FAttestationStatement({"x5c": [der], "sig": b""})
+                    FIDOU2FAttestationStatement({"x5c": [der], "sig": b""}, trust=CertificateTrust((certificate,)))
                 else:
                     with self.assertRaisesRegex(VerificationError, "P-256"):
-                        FIDOU2FAttestationStatement({"x5c": [der], "sig": b""})
+                        FIDOU2FAttestationStatement({"x5c": [der], "sig": b""}, trust=CertificateTrust((certificate,)))

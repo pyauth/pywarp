@@ -10,10 +10,10 @@ from typing import TypedDict
 from unittest.mock import patch
 
 import cbor2
+from cryptography import x509
 
-from pywarp import PRFInputs, PRFOutputs, PRFValues, RelyingPartyManager, VerificationError
+from pywarp import CertificateTrust, PRFInputs, PRFOutputs, PRFValues, RelyingPartyManager, VerificationError
 from pywarp.authenticators import AuthenticatorData
-from pywarp.fido.metadata import FIDOMetadataClient
 from pywarp.util import b64url_decode, b64url_encode
 from test import MemoryBackend, make_ec_credential
 
@@ -69,6 +69,16 @@ class TestWebAuthn3Vectors(unittest.TestCase):
     def setUpClass(cls) -> None:
         cls.fixtures = json.loads((Path(__file__).parent / "fixtures" / "webauthn-3.json").read_text(encoding="utf-8"))
 
+    def relying_party(
+        self, backend: MemoryBackend, trust: dict[str, CertificateTrust] | None = None
+    ) -> RelyingPartyManager:
+        return RelyingPartyManager(
+            "W3C",
+            rp_id=self.fixtures["rpId"],
+            credential_storage_backend=backend,
+            attestation_trust=trust,
+        )
+
     @contextmanager
     def check_vector_origin(self, section: str) -> Iterator[None]:
         if section in {"16.4", "16.5"}:
@@ -79,49 +89,57 @@ class TestWebAuthn3Vectors(unittest.TestCase):
             yield
 
     def test_registration(self) -> None:
-        # The test CA replaces the online metadata service. Attestation and signature verification still run.
-        root_cert = bytes.fromhex(self.fixtures["attestationRootCertificate"])
-        metadata = {"attestationRootCertificates": [base64.b64encode(root_cert).decode("ascii")]}
+        root_cert = x509.load_der_x509_certificate(bytes.fromhex(self.fixtures["attestationRootCertificate"]))
+        trust = {fmt: CertificateTrust((root_cert,)) for fmt in ("fido-u2f", "packed", "tpm", "android-key", "apple")}
         self.assertEqual([v["name"] for v in self.fixtures["vectors"]], [f"16.{n}" for n in range(2, 17)])
         for vector in self.fixtures["vectors"]:
             with self.subTest(section=vector["name"], title=vector["title"]), self.check_vector_origin(vector["name"]):
                 backend = MemoryBackend()
-                rp = RelyingPartyManager("W3C", rp_id=self.fixtures["rpId"], credential_storage_backend=backend)
+                rp = self.relying_party(backend, trust)
                 registration = vector["registration"]
                 client_data = bytes.fromhex(registration["clientDataJSON"])
                 attestation = bytes.fromhex(registration["attestationObject"])
                 fmt = cbor2.loads(attestation)["fmt"]
                 with published_challenge(rp, registration["challenge"]):
                     rp.get_registration_options(self.email, session_id=self.session)
-                with patch.object(FIDOMetadataClient, "metadata_for_key_id", return_value=metadata) as lookup:
-                    try:
-                        result = rp.register(
-                            client_data, attestation_object=attestation, email=self.email, session_id=self.session
-                        )
-                    except VerificationError as exc:
-                        if str(exc) == "Unsupported attestation format" and fmt in {
-                            "none",
-                            "packed",
-                            "tpm",
-                            "android-key",
-                            "apple",
-                        }:
-                            self.skipTest(f"PyWARP does not support {fmt} attestation")
-                        raise
-                    except ValueError as exc:
-                        if fmt == "fido-u2f" and lookup.called and str(exc).startswith("error parsing asn1 value"):
-                            self.skipTest("PyWARP passes the base64 metadata trust root to the DER certificate loader")
-                        raise
+                try:
+                    result = rp.register(
+                        client_data, attestation_object=attestation, email=self.email, session_id=self.session
+                    )
+                except VerificationError as exc:
+                    if str(exc) == "Unsupported attestation format" and fmt in {
+                        "none",
+                        "packed",
+                        "tpm",
+                        "android-key",
+                        "apple",
+                    }:
+                        self.skipTest(f"PyWARP does not support {fmt} attestation")
+                    raise
                 self.assertTrue(result["registered"])
                 self.assertEqual(
                     backend.get_credential_ids_for_user(self.email), [bytes.fromhex(vector["credentialId"])]
                 )
 
+    def test_u2f_registration_requires_trusted_root(self) -> None:
+        rp = self.relying_party(MemoryBackend())
+        vector = next(v for v in self.fixtures["vectors"] if v["name"] == "16.16")
+        registration = vector["registration"]
+        with published_challenge(rp, registration["challenge"]):
+            rp.get_registration_options(self.email, session_id=self.session)
+        with self.assertRaisesRegex(VerificationError, "Configure trusted attestation certificates for fido-u2f"):
+            rp.register(
+                bytes.fromhex(registration["clientDataJSON"]),
+                attestation_object=bytes.fromhex(registration["attestationObject"]),
+                email=self.email,
+                session_id=self.session,
+            )
+
     def test_authentication(self) -> None:
         for vector in self.fixtures["vectors"]:
             with self.subTest(section=vector["name"], title=vector["title"]), self.check_vector_origin(vector["name"]):
                 backend = MemoryBackend()
-                rp = RelyingPartyManager("W3C", rp_id=self.fixtures["rpId"], credential_storage_backend=backend)
+                rp = self.relying_party(backend)
                 # Section 16 specifies using the registered public key regardless of support for its attestation format.
                 attestation = cbor2.loads(bytes.fromhex(vector["registration"]["attestationObject"]))
                 registration_data = AuthenticatorData(attestation["authData"])
@@ -159,7 +177,7 @@ class TestWebAuthn3Vectors(unittest.TestCase):
                 per_key = {b64url_decode(k): vector_values(v) for k, v in inputs.get("evalByCredential", {}).items()}
                 prf = PRFInputs(default, eval_by_credential=per_key or None)
                 backend = MemoryBackend()
-                rp = RelyingPartyManager("W3C", rp_id=self.fixtures["rpId"], credential_storage_backend=backend)
+                rp = self.relying_party(backend)
                 if not per_key:
                     registration = rp.get_registration_options(self.email, session_id=self.session, prf=prf)
                     self.assertEqual(registration["extensions"], {"prf": prf.as_json()})

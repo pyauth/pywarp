@@ -34,15 +34,12 @@ class Fixtures(TypedDict):
 
 
 @contextmanager
-def published_challenge(challenge_hex: str) -> Iterator[None]:
+def published_challenge(rp: RelyingPartyManager, challenge_hex: str) -> Iterator[None]:
     challenge = bytes.fromhex(challenge_hex)
-    with patch("pywarp.rp.secrets.token_bytes", return_value=challenge):
-        try:
-            yield
-        except VerificationError as exc:
-            if len(challenge) == 128 and str(exc) == "Invalid challenge":
-                raise unittest.SkipTest("PyWARP cannot issue the 128-byte challenge in section 16.9") from exc
-            raise
+    rp.challenge_size = len(challenge)
+    with patch("pywarp.rp.secrets.token_bytes", return_value=challenge) as random_bytes:
+        yield
+        random_bytes.assert_called_once_with(len(challenge))
 
 
 class TestWebAuthn3Vectors(unittest.TestCase):
@@ -76,7 +73,7 @@ class TestWebAuthn3Vectors(unittest.TestCase):
                 client_data = bytes.fromhex(registration["clientDataJSON"])
                 attestation = bytes.fromhex(registration["attestationObject"])
                 fmt = cbor2.loads(attestation)["fmt"]
-                with published_challenge(registration["challenge"]):
+                with published_challenge(rp, registration["challenge"]):
                     rp.get_registration_options(self.email, session_id=self.session)
                 with patch.object(FIDOMetadataClient, "metadata_for_key_id", return_value=metadata) as lookup:
                     try:
@@ -114,7 +111,7 @@ class TestWebAuthn3Vectors(unittest.TestCase):
                 self.assertEqual(credential.id, raw_id)
                 backend.add_credential_for_user(self.email, credential)
                 authentication = vector["authentication"]
-                with published_challenge(authentication["challenge"]):
+                with published_challenge(rp, authentication["challenge"]):
                     rp.get_authentication_options(self.email, session_id=self.session)
                 try:
                     result = rp.verify(

@@ -16,7 +16,7 @@ class Challenge:
     def __post_init__(self) -> None:
         if self.purpose not in {"registration", "authentication"}:
             raise VerificationError("Unknown challenge type")
-        if len(self.value) != 32:
+        if len(self.value) < 16:
             raise VerificationError("Invalid challenge")
 
     @classmethod

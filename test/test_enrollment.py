@@ -2,6 +2,8 @@ import hashlib
 import json
 import struct
 import unittest
+from concurrent.futures import ThreadPoolExecutor
+from threading import Barrier
 from unittest.mock import patch
 
 import cbor2
@@ -33,6 +35,38 @@ class TestAccountEnrollment(unittest.TestCase):
             with self.assertRaisesRegex(VerificationError, "not offered"):
                 verifier.register(client_data, attestation, email.encode(), session_id="session")
         self.assertEqual(backend.get_credential_ids_for_user(email), [])
+
+    def test_concurrent_enrollment_has_one_owner(self) -> None:
+        backend = MemoryBackend()
+        key, _ = make_ec_credential(b"shared")
+        start = Barrier(2)
+
+        def enroll(account: str) -> bool:
+            start.wait(timeout=5)
+            try:
+                backend.add_credential_for_user(account, key)
+            except VerificationError:
+                return False
+            return True
+
+        with ThreadPoolExecutor(max_workers=2) as workers:
+            self.assertCountEqual(workers.map(enroll, ("a", "b")), [True, False])
+        self.assertEqual(sum(len(keys) for keys in backend.credentials.values()), 1)
+
+    def test_credential_ownership_is_unique_across_accounts_and_rotation(self) -> None:
+        backend = MemoryBackend()
+        first, _ = make_ec_credential(b"first")
+        second, _ = make_ec_credential(b"second")
+        replacement, _ = make_ec_credential(b"replacement")
+        backend.add_credential_for_user("a", first)
+        backend.add_credential_for_user("b", second)
+        with self.assertRaises(VerificationError):
+            backend.add_credential_for_user("b", first)
+        with self.assertRaises(VerificationError):
+            backend.replace_credential_for_user("b", first, expected_credential_id=b"second")
+        self.assertIs(backend.get_credential_for_user("b", b"second"), second)
+        backend.replace_credential_for_user("a", replacement, expected_credential_id=b"first")
+        backend.add_credential_for_user("b", first)
 
     def test_overlapping_enrollments_preserve_each_credential(self) -> None:
         backend = MemoryBackend()

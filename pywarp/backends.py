@@ -65,7 +65,7 @@ class CredentialStorageBackend:
         return self.get_credential_for_user(email, ids[0])
 
     def add_credential_for_user(self, email: str, credential: Credential) -> None:
-        """Add a key atomically, enforcing credential ID uniqueness within the account."""
+        """Add a key atomically, enforcing credential ID uniqueness across every account of the RP."""
         raise NotImplementedError()
 
     def replace_credential_for_user(self, email: str, credential: Credential, *, expected_credential_id: bytes) -> None:
@@ -91,6 +91,14 @@ class DynamoBackend(CredentialStorageBackend):
     The challenge table needs DescribeTable, CreateTable, UpdateTimeToLive, PutItem,
     GetItem and DeleteItem. DynamoDB TTL removes abandoned records in the background.
     Both challenge reads and conditional deletes enforce expiry independently.
+
+    A backend's tables serve one RP. pywarp-credential-owners uses the SHA-256
+    digest of each credential ID as its partition key. Stop older credential
+    writers before upgrading. migrate_credential_owners() backfills both legacy
+    storage layouts and can be resumed. The first write runs it automatically.
+    Resolve any pre-existing duplicate ownership before enabling enrollment.
+    The migration needs Scan on pywarp-users. Writers need transactional write
+    permissions for the user and owner tables.
     """
 
     def __init__(self) -> None:
@@ -125,8 +133,18 @@ class DynamoBackend(CredentialStorageBackend):
             user_handle = pynamodb.attributes.BinaryAttribute(null=True, legacy_encoding=False)
             expires_at = pynamodb.attributes.TTLAttribute()
 
+        class CredentialOwnerModel(pynamodb.models.Model):
+            class Meta:
+                table_name = "pywarp-credential-owners"
+
+            key = pynamodb.attributes.UnicodeAttribute(hash_key=True)
+            email = pynamodb.attributes.UnicodeAttribute(null=True)
+
         self.UserModel = UserModel
         self.UserModel.create_table(read_capacity_units=1, write_capacity_units=1, wait=True)
+        self.CredentialOwnerModel = CredentialOwnerModel
+        self.CredentialOwnerModel.create_table(read_capacity_units=1, write_capacity_units=1, wait=True)
+        self._owners_ready = False
         self.ChallengeModel = ChallengeModel
         self.ChallengeModel.create_table(
             read_capacity_units=1, write_capacity_units=1, wait=True, ignore_update_ttl_errors=True
@@ -159,20 +177,67 @@ class DynamoBackend(CredentialStorageBackend):
     def add_credential_for_user(self, email: str, credential: Credential) -> None:
         self._write_credential(email, credential, expected_credential_id=None)
 
+    def _owner_index_ready(self) -> bool:
+        if not self._owners_ready:
+            try:
+                self.CredentialOwnerModel.get("migration-complete", consistent_read=True)
+            except self.CredentialOwnerModel.DoesNotExist:
+                return False
+            self._owners_ready = True
+        return True
+
+    def migrate_credential_owners(self) -> None:
+        """Reserve existing credential IDs before accepting writes. Old writers must be stopped first."""
+        from pynamodb.exceptions import TransactWriteError
+        from pynamodb.transactions import TransactWrite
+
+        if self._owner_index_ready():
+            return
+        owners = self.CredentialOwnerModel
+        for user in self.UserModel.scan(consistent_read=True):
+            ids = [user.credential_id] if user.credential_id and user.credential_public_key else []
+            if user.credential_keys is not None:
+                ids.extend(bytes.fromhex(key) for key in user.credential_keys.attribute_values)
+            for credential_id in ids:
+                owner = owners(hashlib.sha256(credential_id).hexdigest())
+                try:
+                    with TransactWrite(connection=owners._get_connection().connection) as transaction:
+                        # A concurrent backfill may finish while this scan is still in progress.
+                        transaction.condition_check(owners, "migration-complete", condition=owners.key.does_not_exist())
+                        transaction.update(
+                            owner,
+                            actions=[owners.email.set(user.email)],
+                            condition=owners.email.does_not_exist() | (owners.email == user.email),
+                        )
+                except TransactWriteError as exc:
+                    if self._owner_index_ready():
+                        return
+                    if any(reason and reason.code == "ConditionalCheckFailed" for reason in exc.cancellation_reasons):
+                        raise VerificationError(
+                            "Credential ownership conflict during migration. Reconcile both user records and the "
+                            "corresponding owner entry before retrying."
+                        ) from exc
+                    raise
+        owners("migration-complete").save()
+        self._owners_ready = True
+
     def replace_credential_for_user(self, email: str, credential: Credential, *, expected_credential_id: bytes) -> None:
         if not expected_credential_id:
             raise VerificationError("The current credential ID is required for replacement")
         self._write_credential(email, credential, expected_credential_id=expected_credential_id)
 
     def _write_credential(self, email: str, credential: Credential, *, expected_credential_id: bytes | None) -> None:
-        from pynamodb.exceptions import UpdateError
+        from pynamodb.exceptions import TransactWriteError
         from pynamodb.expressions.operand import Path
         from pynamodb.expressions.update import Action
+        from pynamodb.transactions import TransactWrite
 
         if not credential.id:
             raise VerificationError("The new credential must have an ID")
         if credential.id == expected_credential_id:
             raise VerificationError("The replacement credential ID must be new")
+        self.migrate_credential_owners()
+        owners = self.CredentialOwnerModel
         model = self.UserModel
         user = model(email)
         keys = Path(model.credential_keys)
@@ -196,11 +261,20 @@ class DynamoBackend(CredentialStorageBackend):
                     source = keys[expected_credential_id.hex()]
                     condition &= source.exists()
                     actions.append(source.remove())
-            user.update(actions=actions, condition=condition)
+            with TransactWrite(connection=model._get_connection().connection) as transaction:
+                transaction.save(
+                    owners(hashlib.sha256(credential.id).hexdigest(), email=email),
+                    condition=owners.key.does_not_exist(),
+                )
+                transaction.update(user, actions=actions, condition=condition)
+                if expected_credential_id is not None:
+                    transaction.delete(
+                        owners(hashlib.sha256(expected_credential_id).hexdigest()), condition=owners.email == email
+                    )
         except model.DoesNotExist:
             raise VerificationError("Unknown credential for this account") from None
-        except UpdateError as exc:
-            if exc.cause_response_code == "ConditionalCheckFailedException":
+        except TransactWriteError as exc:
+            if any(reason and reason.code == "ConditionalCheckFailed" for reason in exc.cancellation_reasons):
                 raise VerificationError("The account credential changed or already exists") from exc
             raise
 

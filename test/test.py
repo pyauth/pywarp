@@ -40,17 +40,18 @@ class MemoryBackend(CredentialStorageBackend):
         if not credential.id:
             raise VerificationError("The credential must have an ID")
         with self.lock:
-            credentials = self.credentials.setdefault(email, {})
-            if credential.id in credentials:
+            if any(credential.id in credentials for credentials in self.credentials.values()):
                 raise VerificationError("Credential already enrolled")
-            credentials[credential.id] = credential
+            self.credentials.setdefault(email, {})[credential.id] = credential
 
     def replace_credential_for_user(self, email: str, credential: Credential, *, expected_credential_id: bytes) -> None:
         if not credential.id:
             raise VerificationError("The credential must have an ID")
         with self.lock:
             credentials = self.credentials.get(email, {})
-            if expected_credential_id not in credentials or credential.id in credentials:
+            if expected_credential_id not in credentials or any(
+                credential.id in enrolled for enrolled in self.credentials.values()
+            ):
                 raise VerificationError("Unknown existing credential or duplicate replacement")
             del credentials[expected_credential_id]
             credentials[credential.id] = credential

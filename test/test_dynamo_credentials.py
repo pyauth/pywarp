@@ -1,8 +1,9 @@
 import base64
+import hashlib
 import unittest
 from unittest.mock import call, patch
 
-from pynamodb.exceptions import UpdateError, VerboseClientError
+from pynamodb.exceptions import CancellationReason, TransactWriteError, VerboseClientError
 from pynamodb.expressions.operand import Path
 
 from pywarp import Credential, VerificationError
@@ -21,6 +22,7 @@ class TestDynamoCredentials(unittest.TestCase):
         with patch("pynamodb.models.Model.create_table"):
             self.backend = DynamoBackend()
         self.model = self.backend.UserModel
+        self.owners = self.backend.CredentialOwnerModel
         self.legacy_row = self.model.from_raw_data(
             {
                 "email": {"S": self.email},
@@ -59,10 +61,19 @@ class TestDynamoCredentials(unittest.TestCase):
         credential = Credential(self.sibling_id, self.sibling_key)
         keys = self.model.credential_keys
         entry = Path(keys)[self.sibling_id.hex()]
-        with patch.object(self.model, "update") as update:
+        with (
+            patch.object(self.backend, "migrate_credential_owners"),
+            patch.object(self.model, "update") as update,
+            patch("pynamodb.transactions.TransactWrite") as write,
+        ):
             self.backend.add_credential_for_user(self.email, credential)
-        initialize, append = update.call_args_list
-        self.assertEqual(str(initialize.kwargs["actions"]), str([keys.set(keys | {})]))
+        transaction = write.return_value.__enter__.return_value
+        owner = transaction.save.call_args.args[0]
+        self.assertEqual(owner.email, self.email)
+        self.assertEqual(owner.key, hashlib.sha256(self.sibling_id).hexdigest())
+        self.assertEqual(str(transaction.save.call_args.kwargs["condition"]), str(self.owners.key.does_not_exist()))
+        self.assertEqual(str(update.call_args.kwargs["actions"]), str([keys.set(keys | {})]))
+        append = transaction.update.call_args
         self.assertEqual(append.kwargs["actions"], [entry.set(self.sibling_key)])
         self.assertIn(str(entry.does_not_exist()), str(append.kwargs["condition"]))
         self.assertIn(str(self.model.credential_id != self.sibling_id), str(append.kwargs["condition"]))
@@ -73,10 +84,17 @@ class TestDynamoCredentials(unittest.TestCase):
         keys = Path(self.model.credential_keys)
         self.legacy_row.credential_keys = {self.sibling_id.hex(): self.sibling_key}
         with (
+            patch.object(self.backend, "migrate_credential_owners"),
             patch.object(self.model, "get", return_value=self.legacy_row),
-            patch.object(self.model, "update") as update,
+            patch("pynamodb.transactions.TransactWrite") as write,
         ):
+            transaction = write.return_value.__enter__.return_value
+            update = transaction.update
             self.backend.replace_credential_for_user(self.email, replacement, expected_credential_id=self.legacy_id)
+            self.assertEqual(transaction.delete.call_args.args[0].key, hashlib.sha256(self.legacy_id).hexdigest())
+            self.assertEqual(
+                str(transaction.delete.call_args.kwargs["condition"]), str(self.owners.email == self.email)
+            )
             self.assertEqual(
                 update.call_args.kwargs["actions"],
                 [
@@ -99,9 +117,33 @@ class TestDynamoCredentials(unittest.TestCase):
             self.assertIn(str(keys[new_id.hex()].does_not_exist()), str(update.call_args.kwargs["condition"]))
             self.assertIn(str(self.model.credential_id != new_id), str(update.call_args.kwargs["condition"]))
 
-            conflict = UpdateError(
-                cause=VerboseClientError({"Error": {"Code": "ConditionalCheckFailedException"}}, "UpdateItem")
+            conflict = TransactWriteError(
+                "Transaction cancelled",
+                cause=VerboseClientError(
+                    {"Error": {"Code": "TransactionCanceledException"}},
+                    "TransactWriteItems",
+                    cancellation_reasons=[CancellationReason("ConditionalCheckFailed")],
+                ),
             )
             update.side_effect = conflict
             with self.assertRaises(VerificationError):
                 self.backend.replace_credential_for_user(self.email, replacement, expected_credential_id=b"missing")
+
+    def test_backfill_covers_both_legacy_key_layouts(self) -> None:
+        self.legacy_row.credential_keys = {self.sibling_id.hex(): self.sibling_key}
+        with (
+            patch.object(self.owners, "get", side_effect=self.owners.DoesNotExist),
+            patch.object(self.model, "scan", return_value=[self.legacy_row]) as scan,
+            patch("pynamodb.transactions.TransactWrite") as write,
+            patch.object(self.owners, "save", autospec=True) as save,
+        ):
+            self.backend.migrate_credential_owners()
+            self.backend.migrate_credential_owners()
+        scan.assert_called_once_with(consistent_read=True)
+        transaction = write.return_value.__enter__.return_value
+        self.assertEqual(
+            [entry.args[0].key for entry in transaction.update.call_args_list],
+            [hashlib.sha256(key).hexdigest() for key in (self.legacy_id, self.sibling_id)],
+        )
+        self.assertEqual(transaction.condition_check.call_count, 2)
+        self.assertEqual(save.call_args.args[0].key, "migration-complete")

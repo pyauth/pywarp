@@ -36,9 +36,7 @@ class TestChallenges(unittest.TestCase):
 
     def authentication_challenge(self) -> bytes:
         options = self.rp.get_authentication_options(self.email, session_id=self.session)
-        challenge = options["challenge"]
-        assert isinstance(challenge, bytes)
-        return challenge
+        return b64url_decode(options["challenge"])
 
     def finish_authentication(self, challenge: bytes, session: str, email: str) -> None:
         client_data = json.dumps(

@@ -1,13 +1,21 @@
+from io import BytesIO
+
 import cbor2
 from cryptography.hazmat.primitives.asymmetric import ec
 
 from .cose import EC2Params, EllipticCurves, KeyTypes, Params, RSAParams, SignatureAlgorithms
+from .exceptions import VerificationError
 
 
 class CredentialPublicKey:
-    def __init__(self, cbor_cose_key: bytes) -> None:
-        self.cbor_cose_key = cbor_cose_key
-        cose_key = cbor2.loads(cbor_cose_key)
+    def __init__(self, cbor_cose_key: bytes | BytesIO) -> None:
+        stream = BytesIO(cbor_cose_key) if isinstance(cbor_cose_key, bytes) else cbor_cose_key
+        start = stream.tell()
+        try:
+            cose_key = cbor2.load(stream, allow_duplicate_keys=False, allow_indefinite=False)
+        except cbor2.CBORDecodeError as exc:
+            raise VerificationError("Invalid CBOR credential public key") from exc
+        self.cbor_cose_key = bytes(stream.getbuffer()[start : stream.tell()])
         print("Init CPK from COSE", cose_key)
         self.key_type: int = cose_key[Params.KTY]
         self.algorithm: int = cose_key[Params.ALG]
@@ -24,7 +32,9 @@ class CredentialPublicKey:
 
 
 class Credential:
-    def __init__(self, credential_id: bytes | None = None, credential_public_key: bytes | None = None) -> None:
+    def __init__(
+        self, credential_id: bytes | None = None, credential_public_key: bytes | BytesIO | None = None
+    ) -> None:
         if credential_public_key is None:
             raise TypeError("A credential public key is required")
         self.id = credential_id

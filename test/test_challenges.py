@@ -31,7 +31,7 @@ class TestChallenges(unittest.TestCase):
         )
         self.credential = Mock(spec=Credential)
         self.credential.id = b"credential"
-        self.backend.credentials[self.email] = self.credential
+        self.backend.add_credential_for_user(self.email, self.credential)
 
     def registration_challenge(self) -> bytes:
         options = self.rp.get_registration_options(session_id=self.session)

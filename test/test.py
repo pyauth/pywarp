@@ -21,18 +21,39 @@ from pywarp.cose import Algorithms, EC2Params, KeyTypes, Params  # noqa:E402
 
 class MemoryBackend(CredentialStorageBackend):
     def __init__(self) -> None:
-        self.credentials: dict[str, Credential] = {}
+        self.credentials: dict[str, dict[bytes, Credential]] = {}
         self.challenges: dict[bytes, tuple[Challenge, str, datetime]] = {}
         self.lock = Lock()
 
-    def get_credential_by_email(self, email: str) -> Credential:
-        return self.credentials[email]
+    def get_credential_ids_for_user(self, email: str) -> list[bytes]:
+        with self.lock:
+            return list(self.credentials.get(email, {}))
+
+    def get_credential_for_user(self, email: str, credential_id: bytes) -> Credential:
+        with self.lock:
+            try:
+                return self.credentials[email][credential_id]
+            except KeyError:
+                raise VerificationError("Unknown credential for this account") from None
 
     def add_credential_for_user(self, email: str, credential: Credential) -> None:
+        if not credential.id:
+            raise VerificationError("The credential must have an ID")
         with self.lock:
-            if email in self.credentials:
-                raise ValueError("Account already has a credential")
-            self.credentials[email] = credential
+            credentials = self.credentials.setdefault(email, {})
+            if credential.id in credentials:
+                raise VerificationError("Credential already enrolled")
+            credentials[credential.id] = credential
+
+    def replace_credential_for_user(self, email: str, credential: Credential, *, expected_credential_id: bytes) -> None:
+        if not credential.id:
+            raise VerificationError("The credential must have an ID")
+        with self.lock:
+            credentials = self.credentials.get(email, {})
+            if expected_credential_id not in credentials or credential.id in credentials:
+                raise VerificationError("Unknown existing credential or duplicate replacement")
+            del credentials[expected_credential_id]
+            credentials[credential.id] = credential
 
     def save_challenge(self, challenge: Challenge, *, email: str, expires_at: datetime) -> None:
         with self.lock:
@@ -57,30 +78,39 @@ class MemoryBackend(CredentialStorageBackend):
             del self.challenges[challenge.value]
 
 
+def make_ec_credential(credential_id: bytes) -> tuple[Credential, ec.EllipticCurvePrivateKey]:
+    private_key = ec.generate_private_key(ec.SECP256R1())
+    numbers = private_key.public_key().public_numbers()
+    public_key = cbor2.dumps(
+        {
+            Params.KTY: KeyTypes.EC2,
+            Params.ALG: Algorithms.ES256,
+            EC2Params.Curve: 1,
+            EC2Params.X: numbers.x.to_bytes(32, "big"),
+            EC2Params.Y: numbers.y.to_bytes(32, "big"),
+        }
+    )
+    return Credential(credential_id=credential_id, credential_public_key=public_key), private_key
+
+
 class TestPyWARP(unittest.TestCase):
-    def test_pywarp(self) -> None:
+    def test_options_for_an_account_without_credentials(self) -> None:
+        backend = MemoryBackend()
+        email = "user@example.com"
         rp = RelyingPartyManager(
             __name__,
             "example.com",
-            credential_storage_backend=MemoryBackend(),
-            account_resolver=lambda session: "x@example.com",
+            credential_storage_backend=backend,
+            account_resolver=lambda session: email,
         )
+        with self.assertRaises(VerificationError):
+            rp.get_authentication_options(email, session_id="session")
+        self.assertFalse(backend.challenges)
         opts = rp.get_registration_options(session_id="session")
-        self.assertIsNotNone(opts)
+        self.assertEqual(opts["excludeCredentials"], [])
 
     def test_verify_ec_credential(self) -> None:
-        private_key = ec.generate_private_key(ec.SECP256R1())
-        numbers = private_key.public_key().public_numbers()
-        public_key = cbor2.dumps(
-            {
-                Params.KTY: KeyTypes.EC2,
-                Params.ALG: Algorithms.ES256,
-                EC2Params.Curve: 1,
-                EC2Params.X: numbers.x.to_bytes(32, "big"),
-                EC2Params.Y: numbers.y.to_bytes(32, "big"),
-            }
-        )
-        credential = Credential(credential_id=b"id", credential_public_key=public_key)
+        credential, private_key = make_ec_credential(b"id")
         data = b"signed data"
         signature = private_key.sign(data, ec.ECDSA(hashes.SHA256()))
         credential.verify(signature, data)

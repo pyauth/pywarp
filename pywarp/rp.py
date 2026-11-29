@@ -93,10 +93,12 @@ class RelyingPartyManager:
         credential_storage_backend: CredentialStorageBackend | None = None,
         expected_origins: Collection[str] | None = None,
         attestation_trust: Mapping[str, CertificateTrust] | None = None,
+        allow_none_attestation: bool = False,
     ) -> None:
         self.storage_backend = credential_storage_backend
         self.rp_name = rp_name
         self._attestation_trust = dict(attestation_trust or {})
+        self._allow_none_attestation = allow_none_attestation
         self._rp_id = _ascii_hostname(rp_id)
         origins = (f"https://{self.rp_id}",) if expected_origins is None else expected_origins
         self._expected_origins = frozenset(origins)
@@ -229,16 +231,24 @@ class RelyingPartyManager:
             raise VerificationError("Registration requires user presence")
         # If user verification is required for this registration,
         # verify that the User Verified bit of the flags in authData is set.
-        if authenticator_attestation_response.get("fmt") != "fido-u2f":
+        fmt = authenticator_attestation_response.get("fmt")
+        if fmt == "none":
+            if not self._allow_none_attestation:
+                raise VerificationError("None attestation is disabled")
+            if authenticator_attestation_response["attStmt"] != {} or authenticator_data.credential is None:
+                raise VerificationError("Invalid none attestation")
+            credential = authenticator_data.credential
+        elif fmt == "fido-u2f":
+            trust = self._attestation_trust.get("fido-u2f")
+            if trust is None:
+                raise VerificationError("Configure trusted attestation certificates for fido-u2f")
+            att_stmt = FIDOU2FAttestationStatement(authenticator_attestation_response["attStmt"], trust=trust)
+            attestation = att_stmt.validate(
+                authenticator_data, rp_id_hash=authenticator_data.rp_id_hash, client_data_hash=client_data_hash
+            )
+            credential = attestation.credential
+        else:
             raise VerificationError("Unsupported attestation format")
-        trust = self._attestation_trust.get("fido-u2f")
-        if trust is None:
-            raise VerificationError("Configure trusted attestation certificates for fido-u2f")
-        att_stmt = FIDOU2FAttestationStatement(authenticator_attestation_response["attStmt"], trust=trust)
-        attestation = att_stmt.validate(
-            authenticator_data, rp_id_hash=authenticator_data.rp_id_hash, client_data_hash=client_data_hash
-        )
-        credential = attestation.credential
         if credential.public_key.algorithm not in _CREDENTIAL_ALGORITHMS:
             raise VerificationError("Credential algorithm was not offered for this registration")
         backend.consume_challenge(challenge, email=account.email)

@@ -27,7 +27,7 @@ class TestChallenges(unittest.TestCase):
             "test",
             "example.com",
             credential_storage_backend=self.backend,
-            enrollment_account_for_session=lambda session: self.email,
+            account_resolver=lambda session: self.email,
         )
         self.credential = Mock(spec=Credential)
         self.credential.id = b"credential"

@@ -18,7 +18,7 @@ class TestAccountEnrollment(unittest.TestCase):
         owner = "owner@example.org"
         sessions = {"first-session": owner, "second-session": owner}
         rp = RelyingPartyManager(
-            "Site", rp_id="example.org", credential_storage_backend=backend, enrollment_account_for_session=sessions.get
+            "Site", rp_id="example.org", credential_storage_backend=backend, account_resolver=sessions.get
         )
         with self.assertRaises(ValueError):
             rp.get_registration_options(session_id="anonymous-session")

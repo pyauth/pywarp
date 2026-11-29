@@ -78,7 +78,7 @@ class TestPyWARP(unittest.TestCase):
             __name__,
             "example.com",
             credential_storage_backend=MemoryBackend(),
-            enrollment_account_for_session=lambda session: "x@example.com",
+            account_resolver=lambda session: "x@example.com",
         )
         opts = rp.get_registration_options(session_id="session")
         self.assertIsNotNone(opts)

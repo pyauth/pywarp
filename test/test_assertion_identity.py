@@ -26,7 +26,7 @@ class TestAssertionIdentity(unittest.TestCase):
     def setUp(self) -> None:
         self.backend = MemoryBackend()
         self.rp = RelyingPartyManager(
-            "Example", self.rp_id, self.backend, enrollment_account_for_session={self.session: self.account}.get
+            "Example", self.rp_id, self.backend, account_resolver={self.session: self.account}.get
         )
         credential, self.private_key = make_ec_credential(self.credential_id)
         self.backend.credentials[self.account] = credential

@@ -58,11 +58,11 @@ class RelyingPartyManager:
         credential_storage_backend: CredentialStorageBackend | None = None,
         *,
         expected_origins: Collection[str] | None = None,
-        enrollment_account_for_session: Callable[[str], str | None] | None = None,
+        account_resolver: Callable[[str], str | None] | None = None,
     ) -> None:
         self.storage_backend = credential_storage_backend
         self.rp_name = rp_name
-        self._enrollment_account_for_session = enrollment_account_for_session
+        self._account_resolver = account_resolver
         self._rp_id = _ascii_hostname(rp_id)
         origins = (f"https://{self.rp_id}",) if expected_origins is None else expected_origins
         self._expected_origins = frozenset(origins)
@@ -96,9 +96,9 @@ class RelyingPartyManager:
         return self.storage_backend
 
     def _authorized_enrollment_account(self, session_id: str) -> str:
-        if self._enrollment_account_for_session is None:
+        if self._account_resolver is None:
             raise ValueError("Configure an account resolver before starting enrollment")
-        email = self._enrollment_account_for_session(session_id)
+        email = self._account_resolver(session_id)
         if not email:
             raise VerificationError("The session is not authorized to enroll a credential")
         return email
@@ -108,7 +108,7 @@ class RelyingPartyManager:
     ) -> dict[str, object]:
         """Start enrollment for the account the application has authorized in this server-side session.
 
-        Configure enrollment_account_for_session to return the verified account email, or None to deny
+        account_resolver(session_id) must return the verified account email, or None to deny
         enrollment. The resolver is called at issuance and completion. For a new account, establish
         ownership before authorizing its first credential.
         """

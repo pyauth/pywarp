@@ -31,6 +31,7 @@ class Fixtures(TypedDict):
     attestationRootCertificate: str
     vectors: list[Vector]
     prfExamples: list["PRFExample"]
+    prfCtapExamples: list["PRFCtapExample"]
 
 
 class PRFVectorInputs(TypedDict, total=False):
@@ -43,6 +44,12 @@ class PRFExample(TypedDict, total=False):
     description: str
     inputs: PRFVectorInputs
     resultBytes: str
+
+
+class PRFCtapExample(TypedDict):
+    name: str
+    eval: dict[str, str]
+    results: dict[str, str]
 
 
 def vector_values(values: dict[str, str]) -> PRFValues:
@@ -163,7 +170,7 @@ class TestWebAuthn3Vectors(unittest.TestCase):
                 self.assertEqual(result["credential_id"], base64.urlsafe_b64encode(raw_id).decode().rstrip("="))
 
     def test_prf_extension(self) -> None:
-        """Section 16.17.1.1 gives PRF API examples. Section 16.17.1.2 covers client/authenticator processing."""
+        """Section 16.17.1.1 gives PRF API examples."""
         examples = self.fixtures["prfExamples"]
         self.assertEqual(len(examples), 4)
         for example in examples:
@@ -208,6 +215,31 @@ class TestWebAuthn3Vectors(unittest.TestCase):
                         {"prf": {"results": values.as_json()}}, registration=False
                     )
                     self.assertEqual(output, PRFOutputs(results=values))
+
+    def test_prf_ctap_examples(self) -> None:
+        """Section 16.17.1.2 supplies RP inputs and client results for three CTAP2 exchanges."""
+        examples = self.fixtures["prfCtapExamples"]
+        self.assertEqual(len(examples), 3)
+        backend = MemoryBackend()
+        backend.add_credential_for_user(self.email, credential=make_ec_credential(b"prf-credential")[0], sign_count=0)
+        rp = self.relying_party(backend)
+        for example in examples:
+            with self.subTest(example=example["name"]):
+                prf = PRFInputs(eval=vector_values(example["eval"]))
+                expected_eval = {
+                    name: base64.urlsafe_b64encode(bytes.fromhex(value)).decode().rstrip("=")
+                    for name, value in example["eval"].items()
+                }
+                registration = rp.get_registration_options(self.email, session_id=self.session, prf=prf)
+                authentication = rp.get_authentication_options(self.email, session_id=self.session, prf=prf)
+                for options in (registration, authentication):
+                    self.assertEqual(json.loads(json.dumps(options))["extensions"]["prf"], {"eval": expected_eval})
+                client_results = {
+                    name: base64.urlsafe_b64encode(bytes.fromhex(value)).decode().rstrip("=")
+                    for name, value in example["results"].items()
+                }
+                output = PRFOutputs.from_client_extensions({"prf": {"results": client_results}}, registration=False)
+                self.assertEqual(output, PRFOutputs(results=vector_values(example["results"])))
 
     def test_prf_checks_credential_scope_and_result_size(self) -> None:
         request = PRFInputs(eval_by_credential={b"id": PRFValues(b"")})

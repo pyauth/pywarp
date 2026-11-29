@@ -287,5 +287,28 @@
       },
       "resultBytes": "c4172e982e9097c39a6c0cb720cb375b92e3fcad154a63e43a93f1096b1e1973"
     }
+  ],
+  "prfCtapExamples": [
+    {
+      "name": "Single input using PIN protocol 2",
+      "eval": {"first": "576562417574686e20505246207465737420766563746f727302"},
+      "results": {"first": "3c33e07d202c3b029cc21f1722767021bf27d595933b3d2b6a1b9d5dddc77fae"}
+    },
+    {
+      "name": "Two inputs using PIN protocol 2",
+      "eval": {
+        "first": "576562417574686e20505246207465737420766563746f727302",
+        "second": "576562417574686e20505246207465737420766563746f727303"
+      },
+      "results": {
+        "first": "3c33e07d202c3b029cc21f1722767021bf27d595933b3d2b6a1b9d5dddc77fae",
+        "second": "a62a8773b19cda90d7ed4ef72a80a804320dbd3997e2f663805ad1fd3293d50b"
+      }
+    },
+    {
+      "name": "Single input using PIN protocol 1",
+      "eval": {"first": "576562417574686e20505246207465737420766563746f727302"},
+      "results": {"first": "3c33e07d202c3b029cc21f1722767021bf27d595933b3d2b6a1b9d5dddc77fae"}
+    }
   ]
 }

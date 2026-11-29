@@ -7,7 +7,6 @@ from typing import Literal, TypedDict
 from urllib.parse import urlsplit
 
 import cbor2
-import idna
 
 from .attestation import FIDOU2FAttestationStatement
 from .authenticators import AuthenticatorData
@@ -34,9 +33,17 @@ def _decode_challenge(challenge: object) -> bytes:
         raise VerificationError("Invalid challenge encoding") from exc
 
 
+def _ascii_hostname(hostname: str) -> str:
+    if not hostname or not hostname.isascii() or not all(c.isalnum() or c in ".-" for c in hostname):
+        raise ValueError("Configure the ASCII DNS hostname, using punycode for internationalized names")
+    # With ASCII input the standard codec checks label lengths without remapping Unicode characters.
+    return hostname.encode("idna").decode("ascii").lower()
+
+
 class RelyingPartyManager:
     """Configure the RP ID and allowed web origins from trusted application settings.
 
+    Use the browser's ASCII hostname (punycode for internationalized domains).
     The default expected origin is `https://<rp_id>`. To serve multiple origins or
     a non-default port, provide their serialized HTTPS origins in `expected_origins`.
     Cross-origin frames are unsupported.
@@ -56,7 +63,7 @@ class RelyingPartyManager:
         self.storage_backend = credential_storage_backend
         self.rp_name = rp_name
         self._enrollment_account_for_session = enrollment_account_for_session
-        self._rp_id = idna.encode(rp_id, uts46=True, std3_rules=True).decode("ascii")
+        self._rp_id = _ascii_hostname(rp_id)
         origins = (f"https://{self.rp_id}",) if expected_origins is None else expected_origins
         self._expected_origins = frozenset(origins)
         if not self._expected_origins:
@@ -65,7 +72,7 @@ class RelyingPartyManager:
             parts = urlsplit(origin)
             if parts.scheme != "https" or not parts.hostname:
                 raise ValueError("Expected a serialized HTTPS origin")
-            hostname = idna.encode(parts.hostname, uts46=True, std3_rules=True).decode("ascii")
+            hostname = _ascii_hostname(parts.hostname)
             port = "" if parts.port in (None, 443) else f":{parts.port}"
             if origin != f"https://{hostname}{port}":
                 raise ValueError("Expected a serialized HTTPS origin")

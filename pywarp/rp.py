@@ -2,7 +2,7 @@ import hashlib
 import json
 import re
 import secrets
-from collections.abc import Collection
+from collections.abc import Collection, Sequence
 from datetime import datetime, timedelta, timezone
 from typing import Literal, TypedDict
 from urllib.parse import urlsplit
@@ -85,8 +85,12 @@ class RelyingPartyManager:
         expected_origins: Collection[str] | None = None,
         expected_top_origins: Collection[str] = (),
         allow_cross_origin_without_top_origin: bool = False,
+        credential_algorithms: Sequence[int] = tuple(Algorithms),
     ) -> None:
         self.storage_backend = credential_storage_backend
+        self._credential_algorithms = tuple(dict.fromkeys(Algorithms(value) for value in credential_algorithms))
+        if not self._credential_algorithms:
+            raise ValueError("At least one credential algorithm is required")
         self.rp_name = rp_name
         self._rp_id = _ascii_hostname(rp_id)
         origins = (f"https://{self.rp_id}",) if expected_origins is None else expected_origins
@@ -155,11 +159,7 @@ class RelyingPartyManager:
                 "displayName": display_name if display_name else email,
                 "icon": icon,
             },
-            "pubKeyCredParams": [
-                {"type": "public-key", "alg": Algorithms.ES256},
-                {"type": "public-key", "alg": Algorithms.ES384},
-                {"type": "public-key", "alg": Algorithms.ES512},
-            ],
+            "pubKeyCredParams": [{"type": "public-key", "alg": alg} for alg in self._credential_algorithms],
             "timeout": int(self.challenge_lifetime.total_seconds() * 1000),
             "excludeCredentials": _credential_descriptors(backend.get_credential_ids_for_user(email)),
             "attestation": "direct",
@@ -168,7 +168,7 @@ class RelyingPartyManager:
 
         backend.save_challenge(
             challenge,
-            account=ChallengeAccount(email, user_handle=user_handle),
+            account=ChallengeAccount(email, user_handle=user_handle, algorithms=frozenset(self._credential_algorithms)),
             expires_at=datetime.now(timezone.utc) + self.challenge_lifetime,
         )
         return options
@@ -230,6 +230,8 @@ class RelyingPartyManager:
             authenticator_data, rp_id_hash=authenticator_data.rp_id_hash, client_data_hash=client_data_hash
         )
         credential = attestation.credential
+        if credential.public_key.algorithm not in account.algorithms:
+            raise VerificationError("Credential algorithm was not offered for this registration")
         backend.consume_challenge(challenge, email=account.email)
         backend.add_credential_for_user(email=account.email, credential=credential)
         return {"registered": True}

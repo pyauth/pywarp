@@ -26,6 +26,7 @@ class TestChallenges(unittest.TestCase):
         self.rp = RelyingPartyManager("test", "example.com", credential_storage_backend=self.backend)
         self.credential = Mock(spec=Credential)
         self.credential.id = b"credential"
+        self.credential.public_key = Mock(algorithm=-7)
         self.backend.add_credential_for_user(self.email, self.credential)
 
     def registration_challenge(self) -> bytes:
@@ -116,12 +117,18 @@ class TestChallenges(unittest.TestCase):
         challenge = Challenge.for_session(bytes(32), self.session, "registration")
         expires = datetime.now(timezone.utc) + timedelta(minutes=1)
         with patch.object(backend.ChallengeModel, "save", autospec=True) as save:
-            backend.save_challenge(challenge, account=ChallengeAccount(self.email), expires_at=expires)
+            backend.save_challenge(
+                challenge, account=ChallengeAccount(self.email, algorithms=frozenset({-35})), expires_at=expires
+            )
         record = save.call_args.args[0]
         self.assertEqual(record.value, challenge.value)
         self.assertEqual(record.email, self.email)
         self.assertEqual(record.session_binding, challenge.session_binding)
         self.assertEqual(record.purpose, challenge.purpose)
+        with patch.object(backend.ChallengeModel, "get", return_value=record):
+            self.assertEqual(backend.get_challenge_account(challenge).algorithms, {-35})
+            del record.attribute_values["algorithms"]
+            self.assertEqual(backend.get_challenge_account(challenge).algorithms, {-7, -35, -36})
         self.assertEqual(int(record.expires_at.timestamp()), int(expires.timestamp()))
         self.assertEqual(save.call_args.kwargs["condition"], backend.ChallengeModel.value.does_not_exist())
 

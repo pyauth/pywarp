@@ -33,6 +33,7 @@ class ChallengeAccount:
     email: str
     credential_ids: frozenset[bytes] = frozenset()
     user_handle: bytes | None = None
+    algorithms: frozenset[int] = frozenset()
 
 
 class CredentialStorageBackend:
@@ -118,6 +119,7 @@ class DynamoBackend(CredentialStorageBackend):
             purpose = pynamodb.attributes.UnicodeAttribute()
             email = pynamodb.attributes.UnicodeAttribute()
             credential_ids = pynamodb.attributes.BinarySetAttribute(legacy_encoding=False)
+            algorithms = pynamodb.attributes.NumberSetAttribute()
             # Read challenges that were issued before multiple credentials were supported.
             credential_id = pynamodb.attributes.BinaryAttribute(null=True, legacy_encoding=False)
             user_handle = pynamodb.attributes.BinaryAttribute(null=True, legacy_encoding=False)
@@ -209,6 +211,7 @@ class DynamoBackend(CredentialStorageBackend):
             purpose=challenge.purpose,
             email=account.email,
             credential_ids=set(account.credential_ids),
+            algorithms=set(account.algorithms),
             user_handle=account.user_handle,
             expires_at=expires_at,
         ).save(condition=self.ChallengeModel.value.does_not_exist())
@@ -227,7 +230,14 @@ class DynamoBackend(CredentialStorageBackend):
         credential_ids = record.credential_ids
         if credential_ids is None:
             credential_ids = {record.credential_id} if record.credential_id else set()
-        return ChallengeAccount(record.email, frozenset(credential_ids), record.user_handle)
+        if record.algorithms:
+            algorithms = frozenset(int(value) for value in record.algorithms)
+        elif challenge.purpose == "registration":
+            # Registrations issued before this field was added offered these three algorithms.
+            algorithms = frozenset({-7, -35, -36})
+        else:
+            algorithms = frozenset()
+        return ChallengeAccount(record.email, frozenset(credential_ids), record.user_handle, algorithms)
 
     def consume_challenge(self, challenge: Challenge, *, email: str) -> None:
         from pynamodb.exceptions import DeleteError

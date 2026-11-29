@@ -25,6 +25,10 @@ def _decode_challenge(challenge: object) -> bytes:
         raise VerificationError("Invalid challenge encoding") from exc
 
 
+def _credential_descriptors(credential_ids: list[bytes]) -> list[dict[str, str]]:
+    return [{"type": "public-key", "id": b64_encode(credential_id)} for credential_id in credential_ids]
+
+
 def _ascii_hostname(hostname: str) -> str:
     if not hostname or not hostname.isascii() or not all(c.isalnum() or c in ".-" for c in hostname):
         raise ValueError("Configure the ASCII DNS hostname, using punycode for internationalized names")
@@ -88,8 +92,9 @@ class RelyingPartyManager:
     def get_registration_options(
         self, email: str, display_name: str | None = None, icon: str | None = None, *, session_id: str
     ) -> dict[str, object]:
-        "Get challenge parameters that will be passed to the user agent's navigator.credentials.get() method"
+        """Get the options for registering a credential for the given email."""
         challenge = Challenge.for_session(secrets.token_bytes(32), session_id, "registration")
+        backend = self._require_storage_backend()
 
         options: dict[str, object] = {
             "challenge": b64_encode(challenge.value),
@@ -109,28 +114,26 @@ class RelyingPartyManager:
                 {"type": "public-key", "alg": Algorithms.ES512},
             ],
             "timeout": int(self.challenge_lifetime.total_seconds() * 1000),
-            "excludeCredentials": [],
+            "excludeCredentials": _credential_descriptors(backend.get_credential_ids_for_user(email)),
             "attestation": "direct",
             "extensions": {"loc": True},
         }
 
-        self._require_storage_backend().save_challenge(
-            challenge, email=email, expires_at=datetime.now(timezone.utc) + self.challenge_lifetime
-        )
+        backend.save_challenge(challenge, email=email, expires_at=datetime.now(timezone.utc) + self.challenge_lifetime)
         return options
 
     def get_authentication_options(self, email: str, *, session_id: str) -> dict[str, object]:
         backend = self._require_storage_backend()
-        credential = backend.get_credential_by_email(email)
-        if credential.id is None:
-            raise TypeError("The stored credential is missing its ID")
+        credential_ids = backend.get_credential_ids_for_user(email)
+        if not credential_ids:
+            raise VerificationError("No credentials registered for this account")
         challenge = Challenge.for_session(secrets.token_bytes(32), session_id, "authentication")
 
         options: dict[str, object] = {
             "challenge": challenge.value,
             "rpId": self.rp_id,
             "timeout": int(self.challenge_lifetime.total_seconds() * 1000),
-            "allowCredentials": [{"type": "public-key", "id": b64_encode(credential.id)}],
+            "allowCredentials": _credential_descriptors(credential_ids),
         }
 
         backend.save_challenge(challenge, email=email, expires_at=datetime.now(timezone.utc) + self.challenge_lifetime)
@@ -168,8 +171,7 @@ class RelyingPartyManager:
         )
         credential = attestation.credential
         backend.consume_challenge(challenge, email=email_address)
-        # TODO: ascertain user identity here
-        backend.save_credential_for_user(email=email_address, credential=credential)
+        backend.add_credential_for_user(email=email_address, credential=credential)
         return {"registered": True}
 
     # https://www.w3.org/TR/webauthn-3/#sctn-verifying-assertion
@@ -200,7 +202,9 @@ class RelyingPartyManager:
         self._verify_rp_binding(client_data, auth_data)
         if not auth_data.user_present:
             raise VerificationError("Authentication requires user presence")
-        credential = backend.get_credential_by_email(email_address)
+        credential = backend.get_credential_for_user(email_address, raw_id)
+        if not raw_id or credential.id != raw_id:
+            raise VerificationError("Credential ID does not match the stored credential")
         credential.verify(signature, auth_data.raw_auth_data + client_data_hash)
         # signature counter check
         backend.consume_challenge(challenge, email=email_address)

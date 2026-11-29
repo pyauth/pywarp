@@ -52,8 +52,8 @@ class TestVerification(unittest.TestCase):
                             manager.register(client_data, attestation, email, session_id="session")
                         else:
                             manager.verify(auth_data, client_data, b"", None, b"id", email, session_id="session")
-                    backend.save_credential_for_user.assert_not_called()
-                    backend.get_credential_by_email.assert_not_called()
+                    backend.add_credential_for_user.assert_not_called()
+                    backend.get_credential_for_user.assert_not_called()
 
     def test_u2f_certificate_count(self) -> None:
         for certificates in ([], [b"one", b"two"]):

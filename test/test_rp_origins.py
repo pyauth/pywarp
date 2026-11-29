@@ -17,7 +17,7 @@ class TestRelyingPartyOrigins(unittest.TestCase):
         self.backend.get_challenge_account.return_value = "user@example.com"
         self.backend.get_credential_by_email.return_value = Mock(spec=Credential, id=b"credential")
         self.rp = RelyingPartyManager(
-            "Example", "example.com", self.backend, enrollment_account_for_session=lambda session: "user@example.com"
+            "Example", "example.com", self.backend, account_resolver=lambda session: "user@example.com"
         )
 
     def ceremony(self, kind: str, rp_id: str, **client_fields: object) -> dict[str, bool]:
@@ -59,7 +59,7 @@ class TestRelyingPartyOrigins(unittest.TestCase):
             "example.com",
             self.backend,
             expected_origins=origins,
-            enrollment_account_for_session=lambda session: "user@example.com",
+            account_resolver=lambda session: "user@example.com",
         )
         for origin in origins:
             with self.subTest(origin=origin):

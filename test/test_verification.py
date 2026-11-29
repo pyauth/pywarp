@@ -21,7 +21,7 @@ class TestVerification(unittest.TestCase):
             "Example",
             rp_id=rp_id,
             credential_storage_backend=backend,
-            enrollment_account_for_session=lambda session: "user@example.com",
+            account_resolver=lambda session: "user@example.com",
         )
         challenge = bytes(range(32))
 

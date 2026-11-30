@@ -10,7 +10,7 @@ from cryptography.hazmat.primitives.asymmetric import ec
 
 from pywarp import CertificateTrust, Credential, RelyingPartyManager, SignatureVerificationError, VerificationError
 from pywarp.util import b64url_encode
-from test import MemoryBackend, make_ec_credential
+from test import MemoryBackend, authentication_json, make_ec_credential, registration_json
 
 
 class TestAccountEnrollment(unittest.TestCase):
@@ -35,7 +35,11 @@ class TestAccountEnrollment(unittest.TestCase):
         with patch("pywarp.rp.FIDOU2FAttestationStatement") as statement:
             statement.return_value.validate.return_value.credential = key
             with self.assertRaisesRegex(VerificationError, "not offered"):
-                rp.register(client_data, attestation_object=attestation, email=email, session_id="session")
+                rp.register(
+                    registration_json(b"es256", client_data=client_data, attestation=attestation),
+                    email=email,
+                    session_id="session",
+                )
         self.assertEqual(backend.get_credential_ids_for_user(email), [])
 
     def test_overlapping_enrollments_preserve_each_credential(self) -> None:
@@ -63,23 +67,36 @@ class TestAccountEnrollment(unittest.TestCase):
         with patch("pywarp.rp.FIDOU2FAttestationStatement") as verifier:
             verifier.return_value.validate.return_value.credential = original
             with self.assertRaises(VerificationError):
-                rp.register(first, attestation_object=attestation, email=owner, session_id="second-session")
+                rp.register(
+                    registration_json(b"original", client_data=first, attestation=attestation),
+                    email=owner,
+                    session_id="second-session",
+                )
             with self.assertRaises(VerificationError):
                 rp.register(
-                    first, attestation_object=attestation, email="different@example.org", session_id="first-session"
+                    registration_json(b"original", client_data=first, attestation=attestation),
+                    email="different@example.org",
+                    session_id="first-session",
                 )
             self.assertFalse(backend.credentials)
-            rp.register(first, attestation_object=attestation, email=owner, session_id="first-session")
+            rp.register(
+                registration_json(b"original", client_data=first, attestation=attestation),
+                email=owner,
+                session_id="first-session",
+            )
             verifier.return_value.validate.return_value.credential = additional
-            rp.register(second, attestation_object=attestation, email=owner, session_id="second-session")
+            rp.register(
+                registration_json(b"second", client_data=second, attestation=attestation),
+                email=owner,
+                session_id="second-session",
+            )
             # Even a fresh enrollment attempt cannot overwrite an existing ID with a different key.
             verifier.return_value.validate.return_value.credential = Credential(
                 b"original", credential_public_key=bytes(additional.public_key)
             )
             with self.assertRaises(VerificationError):
                 rp.register(
-                    start("first-session"),
-                    attestation_object=attestation,
+                    registration_json(b"original", client_data=start("first-session"), attestation=attestation),
                     email=owner,
                     session_id="first-session",
                 )
@@ -118,31 +135,23 @@ class TestAccountEnrollment(unittest.TestCase):
                 other_signature = other_key.sign(signed_data, ec.ECDSA(hashes.SHA256()))
                 with self.assertRaises(VerificationError):
                     rp.verify(
-                        auth_data,
-                        client_data_json=client_data,
-                        signature=other_signature,
-                        user_handle=None,
-                        raw_id=b"other-key",
+                        authentication_json(
+                            b"other-key", client_data=client_data, auth_data=auth_data, signature=other_signature
+                        ),
                         email=owner,
                         session_id="session",
                     )
                 with self.assertRaises(SignatureVerificationError):
                     rp.verify(
-                        auth_data,
-                        client_data_json=client_data,
-                        signature=other_signature,
-                        user_handle=None,
-                        raw_id=selected_id,
+                        authentication_json(
+                            selected_id, client_data=client_data, auth_data=auth_data, signature=other_signature
+                        ),
                         email=owner,
                         session_id="session",
                     )
                 signature = selected_key.sign(signed_data, ec.ECDSA(hashes.SHA256()))
                 result = rp.verify(
-                    auth_data,
-                    client_data_json=client_data,
-                    signature=signature,
-                    user_handle=None,
-                    raw_id=selected_id,
+                    authentication_json(selected_id, client_data=client_data, auth_data=auth_data, signature=signature),
                     email=owner,
                     session_id="session",
                 )

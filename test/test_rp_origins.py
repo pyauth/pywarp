@@ -10,6 +10,7 @@ import cbor2
 from pywarp import Credential, RelyingPartyManager, VerificationError
 from pywarp.backends import ChallengeAccount, CredentialStorageBackend
 from pywarp.util import b64url_encode
+from test import authentication_json, registration_json
 
 
 class TestRelyingPartyOrigins(unittest.TestCase):
@@ -31,14 +32,12 @@ class TestRelyingPartyOrigins(unittest.TestCase):
         if kind == "create":
             attestation = cbor2.dumps({"fmt": "fido-u2f", "authData": auth_data, "attStmt": {}})
             return self.rp.register(
-                client_data, attestation_object=attestation, email="user@example.com", session_id="session"
+                registration_json(b"credential", client_data=client_data, attestation=attestation),
+                email="user@example.com",
+                session_id="session",
             )
         return self.rp.verify(
-            auth_data,
-            client_data_json=client_data,
-            signature=b"signature",
-            user_handle=None,
-            raw_id=b"credential",
+            authentication_json(b"credential", client_data=client_data, auth_data=auth_data, signature=b"signature"),
             email="user@example.com",
             session_id="session",
         )

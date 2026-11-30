@@ -128,6 +128,7 @@ class TestPyWARP(unittest.TestCase):
         self.assertFalse(backend.challenges)
         opts = rp.get_registration_options(email=email, session_id="session")
         self.assertEqual(opts["excludeCredentials"], [])
+        self.assertNotIn("extensions", opts)
 
     def test_verify_ec_credential(self) -> None:
         credential, private_key = make_ec_credential(b"id")

@@ -22,8 +22,7 @@ WebAuthn/U2F adds protection against phishing attacks.
 PyWARP implements the *Relying Party* component of WebAuthn. A Relying Party is a server-side application that instructs
 the browser (user agent) to use WebAuthn APIs to authenticate its users.
 
-To see an example of PyWARP in action, check the ``examples`` directory. Two demos are included: an
-`AWS Chalice <https://github.com/aws/chalice>`_ app and a `Flask <https://github.com/pallets/flask>`_ app.
+The repository's ``examples`` directory contains deployable WebAuthn applications.
 
 In addition to reading the `WebAuthn standard <https://www.w3.org/TR/webauthn-3/>`_, we recommend that implementers read
 the `OWASP Authentication Cheat Sheet <https://www.owasp.org/index.php/Authentication_Cheat_Sheet>`_ and
@@ -122,6 +121,68 @@ The Chalice app example (in the ``examples/chalice`` directory) can be deployed 
 To deploy this example, run ``make -C examples/chalice`` after configuring your AWS CLI credentials.
 
 See the `API documentation <https://pyauth.github.io/pywarp/>`_ for more.
+
+Flask integration
+-----------------
+
+Install ``pywarp[flask]`` to use Flask-SQLAlchemy with the WebAuthn blueprint. Initialize the manager with the
+application's configured database engine inside a Flask application context. Supply the hostname and HTTPS origin
+that the browser will use. The application owns enrollment authorization and the login session.
+
+.. code-block:: python
+
+    from flask import session
+    from pywarp import RelyingPartyManager
+    from pywarp.flask import FlaskSQLAlchemyBackend, create_blueprint
+
+    # app and db are the application's Flask and Flask-SQLAlchemy instances.
+    with app.app_context():
+        backend = FlaskSQLAlchemyBackend(db)
+        rp = RelyingPartyManager("Example", rp_id="example.org", credential_storage_backend=backend)
+
+    def enrollment_email():
+        # Set by the application's existing account-authorization flow.
+        return session.get("authorized_enrollment_email")
+
+    def login(assertion):
+        session.clear()
+        session["email"] = assertion["email"]
+
+    app.register_blueprint(create_blueprint(rp, enrollment_email=enrollment_email, on_verified=login))
+
+Create the PyWARP tables during database setup with ``FlaskSQLAlchemyBackend.metadata.create_all(db.engine)`` or include
+that metadata in your migrations. Configure Flask's ``SECRET_KEY`` and serve the app over HTTPS. The blueprint binds
+challenges to a random identifier stored in the Flask session. Applications with their own session identifiers can
+supply a ``session_id`` callback to ``create_blueprint``.
+
+All four routes accept JSON POST requests. Send ``{}`` to ``/webauthn/register/options`` and the browser credential's
+``toJSON()`` result to ``/webauthn/register``. Both routes obtain the account from ``enrollment_email``. To sign in,
+send ``{"email": "user@example.org"}`` to ``/webauthn/authenticate/options`` and the resulting browser credential to
+``/webauthn/authenticate``. The blueprint calls ``on_verified`` after successful verification.
+
+Example Flask app
+-----------------
+
+The single-account example in ``examples/flask`` uses an administrator-issued enrollment token and a persistent
+SQLite database. From a source checkout, initialize it and start a local HTTPS server::
+
+    python -m pip install ".[flask]"
+    export PYWARP_SECRET_KEY="$(python -c 'import secrets; print(secrets.token_hex(32))')"
+    export PYWARP_ENROLLMENT_TOKEN="$(python -c 'import secrets; print(secrets.token_urlsafe(32))')"
+    export PYWARP_ACCOUNT_EMAIL="owner@example.org"
+    export PYWARP_RP_ID="localhost"
+    export PYWARP_ORIGIN="https://localhost:5000"
+    flask --app examples/flask/app.py init-db
+    flask --app examples/flask/app.py run --cert=adhoc
+
+Visit ``https://localhost:5000`` with a browser that supports WebAuthn JSON methods, accept the development
+certificate, and enter the enrollment token to register a passkey. Enter the configured email to sign in. Keep the
+token private because its holder can add a passkey to this account.
+
+For deployment on Unix, install ``gunicorn``, set the RP ID and HTTPS origin to the public hostname and origin,
+and use a persistent secret key and enrollment token shared by the workers. Set ``PYWARP_DATABASE_URL`` to your
+SQLAlchemy database URL if using an external database, install its driver, then run the same ``init-db`` command.
+Serve the app behind an HTTPS reverse proxy with ``gunicorn --chdir examples/flask 'app:create_app()'``.
 
 Building the documentation
 --------------------------

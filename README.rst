@@ -22,8 +22,7 @@ WebAuthn/U2F adds protection against phishing attacks.
 PyWARP implements the *Relying Party* component of WebAuthn. A Relying Party is a server-side application that instructs
 the browser (user agent) to use WebAuthn APIs to authenticate its users.
 
-To see an example of PyWARP in action, check the ``examples`` directory. Two demos are included: an
-`AWS Chalice <https://github.com/aws/chalice>`_ app and a `Flask <https://github.com/pallets/flask>`_ app.
+The repository's ``examples`` directory contains deployable WebAuthn applications.
 
 In addition to reading the `WebAuthn standard <https://www.w3.org/TR/webauthn-3/>`_, we recommend that implementers read
 the `OWASP Authentication Cheat Sheet <https://www.owasp.org/index.php/Authentication_Cheat_Sheet>`_ and
@@ -123,6 +122,66 @@ From a checkout, install the documentation dependencies and build the HTML site:
 
     python -m pip install ".[docs]"
     make docs
+
+Django and Django REST Framework
+--------------------------------
+
+Install the integration with ``pip install "pywarp[django]"``. Add ``"pywarp.django"`` to
+``INSTALLED_APPS`` and apply ``python manage.py migrate``. The ``DjangoBackend`` stores credentials,
+opaque user handles, signature counters, and pending challenges in your Django database. It accepts a
+database alias (default ``"default"``), which must contain all three tables. Use SQLite or PostgreSQL.
+It checks expiry on every challenge operation. Call ``backend.purge_expired_challenges()`` periodically
+to reclaim rows from abandoned ceremonies.
+
+The optional DRF views work with Django authentication, CSRF middleware, and server-side sessions.
+Mount the routes in your URL configuration:
+
+.. code-block:: python
+
+    from django.urls import include, path
+    from pywarp import RelyingPartyManager
+    from pywarp.django.backend import DjangoBackend
+    from pywarp.django.views import ceremony_urls
+    from .accounts import enrollment_email, sign_in
+
+    rp = RelyingPartyManager("My site", rp_id="login.example.org", credential_storage_backend=DjangoBackend())
+    urlpatterns = [
+        path("webauthn/", include(ceremony_urls(rp, enrollment_email=enrollment_email, on_verified=sign_in))),
+    ]
+
+Implement ``enrollment_email(request)`` to authorize passkey enrollment and return the authenticated
+user's unique, verified email. The callback runs on both registration routes. Implement
+``sign_in(request, *, assertion)`` to resolve the verified ``assertion["email"]``, check your login
+policy and establish a Django login. An application that permits email changes or reuse must migrate
+or remove the corresponding WebAuthn account before assigning the address to someone else.
+
+All four endpoints accept JSON POSTs with Django's CSRF token in ``X-CSRFToken``. Send an empty
+object to ``register/options``, or an object containing ``email`` to ``authenticate/options``. Submit
+the browser's ``credential.toJSON()`` result directly to ``register`` or ``authenticate``. The manager
+owns WebAuthn verification and can also be used directly when the application supplies custom
+attestation settings, PRF inputs, or a credential allowlist.
+
+Deploying the Django example
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+The checkout includes a browser interface and WSGI application under ``examples/django``.
+From the repository root on a POSIX host:
+
+.. code-block:: sh
+
+    python -m pip install ".[django]" gunicorn
+    cd examples/django
+    export DJANGO_SECRET_KEY="$(python -c 'import secrets; print(secrets.token_urlsafe(48))')"
+    export PYWARP_RP_ID=login.example.org
+    python manage.py migrate
+    python manage.py createsuperuser --username owner@example.org --email owner@example.org
+    gunicorn wsgi:application --bind 127.0.0.1:8000
+
+Persist the secret in your deployment settings and place the service behind HTTPS on your chosen
+hostname. Set ``PYWARP_ORIGIN`` if the public HTTPS origin includes a non-default port. Set ``DJANGO_DB``
+to a persistent SQLite file path when running in a container. The example uses the operator-provisioned
+unique Django username as the account email. Sign in with the provisioned password to enroll, then
+sign out and select **Sign in with a passkey**.
 
 Authors
 -------

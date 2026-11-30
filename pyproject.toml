@@ -37,7 +37,14 @@ Documentation = "https://pyauth.github.io/pywarp/"
 
 [project.optional-dependencies]
 dynamodb = ["pynamodb >= 6.1.0, < 7"]
-tests = ["build", "coverage", "mypy", "pywarp[dynamodb]", "ruff", "wheel"]
+tests = [
+    "build",
+    "coverage",
+    "mypy",
+    "pywarp[dynamodb]",
+    "ruff",
+    "wheel",
+]
 docs = ["furo", "sphinx"]
 
 [build-system]
@@ -49,6 +56,9 @@ source = "vcs"
 
 [tool.hatch.build.hooks.vcs]
 version-file = "pywarp/version.py"
+
+[tool.hatch.build.targets.sdist]
+exclude = ["/examples"]
 
 [tool.ruff]
 line-length = 120

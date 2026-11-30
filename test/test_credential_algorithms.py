@@ -15,18 +15,18 @@ class TestCredentialAlgorithms(unittest.TestCase):
         cose = cbor2.loads(bytes(credential.public_key))
         for invalid in (cose | {3: -35}, cose | {-3: True}, cose | {-4: b"private"}, cose | {2: b"key-id"}):
             with self.subTest(labels=invalid.keys()), self.assertRaises(VerificationError):
-                Credential(b"id", cbor2.dumps(invalid))
+                Credential(b"id", credential_public_key=cbor2.dumps(invalid))
 
     def test_rsa_signature(self) -> None:
         key = rsa.generate_private_key(public_exponent=65537, key_size=2048)
         numbers = key.public_key().public_numbers()
         encoded = cbor2.dumps({1: 3, 3: -257, -1: numbers.n.to_bytes(256, "big"), -2: numbers.e.to_bytes(3, "big")})
-        credential = Credential(b"id", encoded)
+        credential = Credential(b"id", credential_public_key=encoded)
         data = b"assertion data"
         signature = key.sign(data, padding.PKCS1v15(), hashes.SHA256())
-        credential.verify(signature, data)
+        credential.verify(signature, signed_data=data)
         with self.assertRaises(InvalidSignature):
-            credential.verify(signature, b"other data")
+            credential.verify(signature, signed_data=b"other data")
 
     def test_rs256_rejects_an_undersized_modulus(self) -> None:
         key = rsa.generate_private_key(public_exponent=65537, key_size=1024)
@@ -45,8 +45,8 @@ class TestCredentialAlgorithms(unittest.TestCase):
         ):
             with self.subTest(algorithm=algorithm):
                 encoded = cbor2.dumps({1: 1, 3: algorithm, -1: curve, -2: key.public_key().public_bytes_raw()})
-                credential = Credential(b"id", encoded)
+                credential = Credential(b"id", credential_public_key=encoded)
                 signature = key.sign(data)
-                credential.verify(signature, data)
+                credential.verify(signature, signed_data=data)
                 with self.assertRaises(InvalidSignature):
-                    credential.verify(signature, b"other data")
+                    credential.verify(signature, signed_data=b"other data")

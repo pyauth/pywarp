@@ -16,12 +16,12 @@ class TestRelyingPartyOrigins(unittest.TestCase):
     def setUp(self) -> None:
         self.backend = Mock(spec=CredentialStorageBackend)
         self.backend.get_challenge_account.return_value = ChallengeAccount(
-            "user@example.com", frozenset({b"credential"}), b"opaque handle"
+            "user@example.com", credential_ids=frozenset({b"credential"}), user_handle=b"opaque handle"
         )
         self.backend.get_user_handle.return_value = b"opaque handle"
         self.backend.get_credential_ids_for_user.return_value = [b"credential"]
         self.backend.get_credential_for_user.return_value = Mock(spec=Credential, id=b"credential")
-        self.rp = RelyingPartyManager("Example", "example.com", self.backend)
+        self.rp = RelyingPartyManager("Example", rp_id="example.com", credential_storage_backend=self.backend)
 
     def ceremony(self, kind: str, rp_id: str, **client_fields: object) -> Mapping[str, object]:
         client_data = json.dumps(
@@ -30,9 +30,17 @@ class TestRelyingPartyOrigins(unittest.TestCase):
         auth_data = struct.pack(">32sBI", hashlib.sha256(rp_id.encode()).digest(), 1, 0)
         if kind == "create":
             attestation = cbor2.dumps({"fmt": "fido-u2f", "authData": auth_data, "attStmt": {}})
-            return self.rp.register(client_data, attestation, "user@example.com", session_id="session")
+            return self.rp.register(
+                client_data, attestation_object=attestation, email="user@example.com", session_id="session"
+            )
         return self.rp.verify(
-            auth_data, client_data, b"signature", None, b"credential", "user@example.com", session_id="session"
+            auth_data,
+            client_data_json=client_data,
+            signature=b"signature",
+            user_handle=None,
+            raw_id=b"credential",
+            email="user@example.com",
+            session_id="session",
         )
 
     def test_both_ceremonies_reject_untrusted_contexts(self) -> None:
@@ -56,7 +64,9 @@ class TestRelyingPartyOrigins(unittest.TestCase):
 
     def test_configured_origins_and_rp_id(self) -> None:
         origins = {"https://login.example.com", "https://accounts.example.com:8443"}
-        self.rp = RelyingPartyManager("Example", "example.com", self.backend, expected_origins=origins)
+        self.rp = RelyingPartyManager(
+            "Example", rp_id="example.com", credential_storage_backend=self.backend, expected_origins=origins
+        )
         for origin in origins:
             with self.subTest(origin=origin):
                 self.assertIs(self.ceremony("get", "example.com", origin=origin, crossOrigin=False)["verified"], True)
@@ -81,7 +91,7 @@ class TestRelyingPartyOrigins(unittest.TestCase):
     def test_invalid_configuration(self) -> None:
         for rp_id in ("", "https://example.com", "example.com:443", "*.example.com", "faß.de", "a" * 64 + ".com"):
             with self.subTest(rp_id=rp_id), self.assertRaises(ValueError):
-                RelyingPartyManager("Example", rp_id)
+                RelyingPartyManager("Example", rp_id=rp_id)
         for origins in (
             [],
             ["http://example.com"],
@@ -90,10 +100,10 @@ class TestRelyingPartyOrigins(unittest.TestCase):
             ["https://faß.de"],
         ):
             with self.subTest(origins=origins), self.assertRaises(ValueError):
-                RelyingPartyManager("Example", "example.com", expected_origins=origins)
+                RelyingPartyManager("Example", rp_id="example.com", expected_origins=origins)
 
     def test_internationalized_rp_uses_browser_ascii_name(self) -> None:
-        self.rp = RelyingPartyManager("Example", "XN--FA-HIA.DE", self.backend)
+        self.rp = RelyingPartyManager("Example", rp_id="XN--FA-HIA.DE", credential_storage_backend=self.backend)
         self.assertEqual(self.rp.rp_id, "xn--fa-hia.de")
         self.assertTrue(self.ceremony("get", "xn--fa-hia.de", origin="https://xn--fa-hia.de")["verified"])
         with self.assertRaises(VerificationError):

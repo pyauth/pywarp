@@ -39,7 +39,7 @@ class AuthenticatorData:
             credential_id = remaining.read(credential_id_length)
             if len(credential_id) != credential_id_length:
                 raise VerificationError("Incomplete credential ID")
-            self.credential = Credential(credential_id, remaining)
+            self.credential = Credential(credential_id, credential_public_key=remaining)
         if self.extension_data_included:
             try:
                 extensions = cbor2.load(remaining, allow_duplicate_keys=False, allow_indefinite=False)

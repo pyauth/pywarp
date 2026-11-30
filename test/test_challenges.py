@@ -23,11 +23,11 @@ class TestChallenges(unittest.TestCase):
 
     def setUp(self) -> None:
         self.backend = MemoryBackend()
-        self.rp = RelyingPartyManager("test", "example.com", credential_storage_backend=self.backend)
+        self.rp = RelyingPartyManager("test", rp_id="example.com", credential_storage_backend=self.backend)
         self.credential = Mock(spec=Credential)
         self.credential.id = b"credential"
         self.credential.public_key = Mock(algorithm=-7)
-        self.backend.add_credential_for_user(self.email, self.credential, sign_count=0)
+        self.backend.add_credential_for_user(self.email, credential=self.credential, sign_count=0)
 
     def registration_challenge(self) -> bytes:
         options = self.rp.get_registration_options(self.email, session_id=self.session)
@@ -43,7 +43,15 @@ class TestChallenges(unittest.TestCase):
         client_data = json.dumps(
             {"type": "webauthn.get", "challenge": b64url_encode(challenge), "origin": "https://example.com"}
         ).encode()
-        self.rp.verify(self.auth_data, client_data, b"signature", None, self.credential.id, email, session_id=session)
+        self.rp.verify(
+            self.auth_data,
+            client_data_json=client_data,
+            signature=b"signature",
+            user_handle=None,
+            raw_id=self.credential.id,
+            email=email,
+            session_id=session,
+        )
 
     def test_independent_attempts_with_session_account_and_purpose_binding(self) -> None:
         first = self.authentication_challenge()
@@ -73,7 +81,7 @@ class TestChallenges(unittest.TestCase):
     def test_concurrent_authentication_completes_once(self) -> None:
         challenge = self.authentication_challenge()
         both_validated = Barrier(2, timeout=5)
-        self.credential.verify.side_effect = lambda *args: both_validated.wait()
+        self.credential.verify.side_effect = lambda signature, *, signed_data: both_validated.wait()
         with ThreadPoolExecutor(max_workers=2) as pool:
             attempts = [pool.submit(self.finish_authentication, challenge, self.session, self.email) for _ in range(2)]
         results = [attempt.exception() for attempt in attempts]
@@ -99,7 +107,13 @@ class TestChallenges(unittest.TestCase):
         ):
             statement.return_value.validate.side_effect = validate
             attempts = [
-                pool.submit(self.rp.register, client_data, attestation, self.email, session_id=self.session)
+                pool.submit(
+                    self.rp.register,
+                    client_data,
+                    attestation_object=attestation,
+                    email=self.email,
+                    session_id=self.session,
+                )
                 for _ in range(2)
             ]
         results = [attempt.exception() for attempt in attempts]
@@ -110,7 +124,7 @@ class TestChallenges(unittest.TestCase):
     def test_dynamodb_atomic_conditions(self) -> None:
         with patch("pynamodb.models.Model.create_table"):
             backend = DynamoBackend()
-        challenge = Challenge.for_session(bytes(32), self.session, "registration")
+        challenge = Challenge.for_session(bytes(32), session_id=self.session, purpose="registration")
         expires = datetime.now(timezone.utc) + timedelta(minutes=1)
         with patch.object(backend.ChallengeModel, "save", autospec=True) as save:
             backend.save_challenge(challenge, account=ChallengeAccount(self.email), expires_at=expires)

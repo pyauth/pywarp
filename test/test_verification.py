@@ -28,7 +28,7 @@ class TestVerification(unittest.TestCase):
         backend.get_challenge_account.side_effect = lookup
         backend.get_user_handle.return_value = b"user@example.com"
         rp_hash = hashlib.sha256(rp_id.encode()).digest()
-        email = b"user@example.com"
+        email = "user@example.com"
         for ceremony in ("webauthn.create", "webauthn.get"):
             for field, value, error in (
                 ("type", "other", "Expected a"),

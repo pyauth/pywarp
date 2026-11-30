@@ -30,9 +30,9 @@ class TestRelyingPartyOrigins(unittest.TestCase):
         auth_data = struct.pack(">32sBI", hashlib.sha256(rp_id.encode()).digest(), 1, 0)
         if kind == "create":
             attestation = cbor2.dumps({"fmt": "fido-u2f", "authData": auth_data, "attStmt": {}})
-            return self.rp.register(client_data, attestation, b"user@example.com", session_id="session")
+            return self.rp.register(client_data, attestation, "user@example.com", session_id="session")
         return self.rp.verify(
-            auth_data, client_data, b"signature", None, b"credential", b"user@example.com", session_id="session"
+            auth_data, client_data, b"signature", None, b"credential", "user@example.com", session_id="session"
         )
 
     def test_both_ceremonies_reject_untrusted_contexts(self) -> None:

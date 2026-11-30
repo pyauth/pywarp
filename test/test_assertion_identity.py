@@ -63,7 +63,7 @@ class TestAssertionIdentity(unittest.TestCase):
                 result = self.authenticate(client_data, self.credential_id, self.private_key, handle)
                 self.assertEqual(
                     json.loads(json.dumps(result)),
-                    {"verified": True, "account_id": self.account, "credential_id": "-_8"},
+                    {"verified": True, "email": self.account, "credential_id": "-_8"},
                 )
 
     def test_wrong_credential_handle_or_account(self) -> None:
@@ -72,7 +72,7 @@ class TestAssertionIdentity(unittest.TestCase):
             (b"", None, None),
             (b"unknown", None, None),
             (self.credential_id, b"another handle", None),
-            (self.credential_id, None, b"another@example.com"),
+            (self.credential_id, None, "another@example.com"),
         ):
             with self.subTest(raw_id=raw_id, handle=handle, email=email), self.assertRaises(VerificationError):
                 self.rp.verify(self.auth_data, client_data, b"", handle, raw_id, email, session_id=self.session)
@@ -83,7 +83,7 @@ class TestAssertionIdentity(unittest.TestCase):
                 b"",
                 self.backend.get_user_handle(self.account),
                 self.credential_id,
-                self.account.encode(),
+                self.account,
                 session_id=self.session,
             )
 
@@ -154,7 +154,7 @@ class TestAssertionIdentity(unittest.TestCase):
             with self.subTest(raw_id=raw_id), self.assertRaises(VerificationError):
                 self.rp.verify(self.auth_data, client_data, b"", None, raw_id, session_id=self.session)
         result = self.authenticate(client_data, b"sibling", sibling_key)
-        self.assertEqual(result["account_id"], self.account)
+        self.assertEqual(result["email"], self.account)
 
     def test_reject_credentials_outside_the_issued_account_snapshot(self) -> None:
         foreign, _ = make_ec_credential(b"foreign")
@@ -183,7 +183,7 @@ class TestAssertionIdentity(unittest.TestCase):
             patch.object(self.backend, "get_user_handle", return_value=b"new handle"),
             self.assertRaises(VerificationError),
         ):
-            self.rp.register(client_data, cbor2.dumps({}), self.account.encode(), session_id=self.session)
+            self.rp.register(client_data, cbor2.dumps({}), self.account, session_id=self.session)
 
     def test_dynamodb_preserves_issued_credentials(self) -> None:
         with patch("pynamodb.models.Model.create_table"):

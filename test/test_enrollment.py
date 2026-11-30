@@ -31,7 +31,7 @@ class TestAccountEnrollment(unittest.TestCase):
         with patch("pywarp.rp.FIDOU2FAttestationStatement") as statement:
             statement.return_value.validate.return_value.credential = key
             with self.assertRaisesRegex(VerificationError, "not offered"):
-                rp.register(client_data, attestation, email.encode(), session_id="session")
+                rp.register(client_data, attestation, email, session_id="session")
         self.assertEqual(backend.get_credential_ids_for_user(email), [])
 
     def test_overlapping_enrollments_preserve_each_credential(self) -> None:
@@ -54,19 +54,19 @@ class TestAccountEnrollment(unittest.TestCase):
         with patch("pywarp.rp.FIDOU2FAttestationStatement") as verifier:
             verifier.return_value.validate.return_value.credential = original
             with self.assertRaises(VerificationError):
-                rp.register(first, attestation, owner.encode(), session_id="second-session")
+                rp.register(first, attestation, owner, session_id="second-session")
             with self.assertRaises(VerificationError):
-                rp.register(first, attestation, b"different@example.org", session_id="first-session")
+                rp.register(first, attestation, "different@example.org", session_id="first-session")
             self.assertFalse(backend.credentials)
-            rp.register(first, attestation, owner.encode(), session_id="first-session")
+            rp.register(first, attestation, owner, session_id="first-session")
             verifier.return_value.validate.return_value.credential = additional
-            rp.register(second, attestation, email=owner.encode(), session_id="second-session")
+            rp.register(second, attestation, email=owner, session_id="second-session")
             # Even a fresh enrollment attempt cannot overwrite an existing ID with a different key.
             verifier.return_value.validate.return_value.credential = Credential(
                 b"original", bytes(additional.public_key)
             )
             with self.assertRaises(VerificationError):
-                rp.register(start("first-session"), attestation, owner.encode(), session_id="first-session")
+                rp.register(start("first-session"), attestation, owner, session_id="first-session")
         self.assertIs(backend.get_credential_for_user(owner, b"original"), original)
         self.assertIs(backend.get_credential_for_user(owner, b"second"), additional)
         self.assertEqual(backend.sign_counts, {(owner, b"original"): 7, (owner, b"second"): 7})
@@ -107,15 +107,11 @@ class TestAccountEnrollment(unittest.TestCase):
                         other_signature,
                         None,
                         b"other-key",
-                        owner.encode(),
+                        owner,
                         session_id="session",
                     )
                 with self.assertRaises(InvalidSignature):
-                    rp.verify(
-                        auth_data, client_data, other_signature, None, selected_id, owner.encode(), session_id="session"
-                    )
+                    rp.verify(auth_data, client_data, other_signature, None, selected_id, owner, session_id="session")
                 signature = selected_key.sign(signed_data, ec.ECDSA(hashes.SHA256()))
-                result = rp.verify(
-                    auth_data, client_data, signature, None, selected_id, owner.encode(), session_id="session"
-                )
+                result = rp.verify(auth_data, client_data, signature, None, selected_id, owner, session_id="session")
                 self.assertTrue(result["verified"])

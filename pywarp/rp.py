@@ -29,10 +29,10 @@ class _AuthenticationOptions(TypedDict, total=False):
 
 
 class VerifiedAssertion(TypedDict):
-    """Server account identifier (email) and base64url credential ID of a verified assertion."""
+    """Account email and base64url credential ID from a verified assertion."""
 
     verified: Literal[True]
-    account_id: str
+    email: str
     credential_id: str
 
 
@@ -197,19 +197,18 @@ class RelyingPartyManager:
 
     # https://www.w3.org/TR/webauthn-3/#sctn-registering-a-new-credential
     def register(
-        self, client_data_json: bytes, attestation_object: bytes, email: bytes, *, session_id: str
+        self, client_data_json: bytes, attestation_object: bytes, email: str, *, session_id: str
     ) -> dict[str, bool]:
-        "Store the credential public key and related metadata on the server using the associated storage backend"
+        """Register the credential for the email supplied when issuing the registration options."""
         authenticator_attestation_response = cbor2.loads(attestation_object)
-        email_address = email.decode()
-        if not re.match(r"[^@]+@[^@]+\.[^@]+", email_address):
+        if not re.match(r"[^@]+@[^@]+\.[^@]+", email):
             raise VerificationError("Invalid email address")
         client_data_hash = hashlib.sha256(client_data_json).digest()
         client_data = _client_data(client_data_json, "webauthn.create")
         backend = self._require_storage_backend()
         challenge = Challenge.for_session(_decode_challenge(client_data.get("challenge")), session_id, "registration")
         account = backend.get_challenge_account(challenge)
-        if account.email != email_address:
+        if account.email != email:
             raise VerificationError("Challenge belongs to another account")
         if account.user_handle != backend.get_user_handle(account.email):
             raise VerificationError("The account user handle has changed")
@@ -242,17 +241,17 @@ class RelyingPartyManager:
         signature: bytes,
         user_handle: bytes | None,
         raw_id: bytes,
-        email: bytes | None = None,
+        email: str | None = None,
         *,
         session_id: str,
     ) -> VerifiedAssertion:
-        "Ascertain the validity of credentials supplied by the client user agent via navigator.credentials.get()"
+        """Verify the assertion and return the account email bound to the challenge."""
         client_data_hash = hashlib.sha256(client_data_json).digest()
         client_data = _client_data(client_data_json, "webauthn.get")
         backend = self._require_storage_backend()
         challenge = Challenge.for_session(_decode_challenge(client_data.get("challenge")), session_id, "authentication")
         account = backend.get_challenge_account(challenge)
-        if email is not None and email != account.email.encode():
+        if email is not None and email != account.email:
             raise VerificationError("Challenge belongs to another account")
         if not raw_id or raw_id not in account.credential_ids:
             raise VerificationError("Credential ID does not match the issued challenge")
@@ -273,6 +272,6 @@ class RelyingPartyManager:
         )
         return {
             "verified": True,
-            "account_id": account.email,
+            "email": account.email,
             "credential_id": b64url_encode(credential.id).rstrip("="),
         }

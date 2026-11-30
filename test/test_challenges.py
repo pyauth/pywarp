@@ -43,9 +43,7 @@ class TestChallenges(unittest.TestCase):
         client_data = json.dumps(
             {"type": "webauthn.get", "challenge": b64url_encode(challenge), "origin": "https://example.com"}
         ).encode()
-        self.rp.verify(
-            self.auth_data, client_data, b"signature", None, self.credential.id, email.encode(), session_id=session
-        )
+        self.rp.verify(self.auth_data, client_data, b"signature", None, self.credential.id, email, session_id=session)
 
     def test_independent_attempts_with_session_account_and_purpose_binding(self) -> None:
         first = self.authentication_challenge()
@@ -101,7 +99,7 @@ class TestChallenges(unittest.TestCase):
         ):
             statement.return_value.validate.side_effect = validate
             attempts = [
-                pool.submit(self.rp.register, client_data, attestation, self.email.encode(), session_id=self.session)
+                pool.submit(self.rp.register, client_data, attestation, self.email, session_id=self.session)
                 for _ in range(2)
             ]
         results = [attempt.exception() for attempt in attempts]

@@ -93,7 +93,7 @@ class TestWebAuthn3Vectors(unittest.TestCase):
                     rp.get_registration_options(self.email, session_id=self.session)
                 with patch.object(FIDOMetadataClient, "metadata_for_key_id", return_value=metadata) as lookup:
                     try:
-                        result = rp.register(client_data, attestation, self.email.encode(), session_id=self.session)
+                        result = rp.register(client_data, attestation, self.email, session_id=self.session)
                     except VerificationError as exc:
                         if str(exc) == "Unsupported attestation format" and fmt in {
                             "none",
@@ -139,7 +139,7 @@ class TestWebAuthn3Vectors(unittest.TestCase):
                     session_id=self.session,
                 )
                 self.assertTrue(result["verified"])
-                self.assertEqual(result["account_id"], self.email)
+                self.assertEqual(result["email"], self.email)
                 self.assertEqual(result["credential_id"], base64.urlsafe_b64encode(raw_id).decode().rstrip("="))
 
     def test_prf_extension(self) -> None:

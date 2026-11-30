@@ -13,7 +13,7 @@ from pynamodb.exceptions import DeleteError, VerboseClientError
 from pywarp import CertificateTrust, Credential, RelyingPartyManager, VerificationError
 from pywarp.backends import Challenge, ChallengeAccount, DynamoBackend
 from pywarp.util import b64url_decode, b64url_encode
-from test import MemoryBackend
+from test import MemoryBackend, authentication_json, registration_json
 
 
 class TestChallenges(unittest.TestCase):
@@ -49,11 +49,9 @@ class TestChallenges(unittest.TestCase):
             {"type": "webauthn.get", "challenge": b64url_encode(challenge), "origin": "https://example.com"}
         ).encode()
         self.rp.verify(
-            self.auth_data,
-            client_data_json=client_data,
-            signature=b"signature",
-            user_handle=None,
-            raw_id=self.credential.id,
+            authentication_json(
+                self.credential.id, client_data=client_data, auth_data=self.auth_data, signature=b"signature"
+            ),
             email=email,
             session_id=session,
         )
@@ -114,8 +112,7 @@ class TestChallenges(unittest.TestCase):
             attempts = [
                 pool.submit(
                     self.rp.register,
-                    client_data,
-                    attestation_object=attestation,
+                    registration_json(self.credential.id, client_data=client_data, attestation=attestation),
                     email=self.email,
                     session_id=self.session,
                 )

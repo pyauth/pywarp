@@ -13,7 +13,7 @@ from cryptography.hazmat.primitives.asymmetric import ec
 from pywarp import RelyingPartyManager, SignatureVerificationError, VerificationError, VerifiedAssertion
 from pywarp.backends import Challenge, ChallengeAccount, DynamoBackend
 from pywarp.util import b64url_decode, b64url_encode
-from test import MemoryBackend, make_ec_credential
+from test import MemoryBackend, authentication_json, make_ec_credential, registration_json
 
 
 class TestAssertionIdentity(unittest.TestCase):
@@ -48,11 +48,13 @@ class TestAssertionIdentity(unittest.TestCase):
     ) -> VerifiedAssertion:
         signature = private_key.sign(self.auth_data + hashlib.sha256(client_data).digest(), ec.ECDSA(hashes.SHA256()))
         return self.rp.verify(
-            self.auth_data,
-            client_data_json=client_data,
-            signature=signature,
-            user_handle=handle,
-            raw_id=credential_id,
+            authentication_json(
+                credential_id,
+                client_data=client_data,
+                auth_data=self.auth_data,
+                signature=signature,
+                user_handle=handle,
+            ),
             session_id=self.session,
         )
 
@@ -83,24 +85,54 @@ class TestAssertionIdentity(unittest.TestCase):
         ):
             with self.subTest(raw_id=raw_id, handle=handle, email=email), self.assertRaises(VerificationError):
                 self.rp.verify(
-                    self.auth_data,
-                    client_data_json=client_data,
-                    signature=b"",
-                    user_handle=handle,
-                    raw_id=raw_id,
+                    authentication_json(
+                        raw_id, client_data=client_data, auth_data=self.auth_data, signature=b"", user_handle=handle
+                    ),
                     email=email,
                     session_id=self.session,
                 )
         with self.assertRaises(SignatureVerificationError):
             self.rp.verify(
-                self.auth_data,
-                client_data_json=client_data,
-                signature=b"",
-                user_handle=self.backend.get_user_handle(self.account),
-                raw_id=self.credential_id,
+                authentication_json(
+                    self.credential_id,
+                    client_data=client_data,
+                    auth_data=self.auth_data,
+                    signature=b"",
+                    user_handle=self.backend.get_user_handle(self.account),
+                ),
                 email=self.account,
                 session_id=self.session,
             )
+
+    def test_browser_credential_json(self) -> None:
+        client_data = self.issue()
+        signature = self.private_key.sign(
+            self.auth_data + hashlib.sha256(client_data).digest(), ec.ECDSA(hashes.SHA256())
+        )
+        response: dict[str, object] = {
+            "clientDataJSON": b64url_encode(client_data),
+            "authenticatorData": b64url_encode(self.auth_data),
+            "signature": b64url_encode(signature),
+            "userHandle": None,
+        }
+        credential: dict[str, object] = {
+            "type": "public-key",
+            "id": "-_8",
+            "rawId": "-_8",
+            "response": response,
+            "authenticatorAttachment": "platform",
+            "clientExtensionResults": {},
+        }
+        for key, value in (("type", "other"), ("id", "AA"), ("rawId", "-_8="), ("response", [])):
+            with self.subTest(member=key), self.assertRaises(VerificationError):
+                self.rp.verify({**credential, key: value}, session_id=self.session)
+        for member in ("clientDataJSON", "authenticatorData", "signature"):
+            with self.subTest(missing=member), self.assertRaises(VerificationError):
+                fields = response.copy()
+                del fields[member]
+                self.rp.verify({**credential, "response": fields}, session_id=self.session)
+        result = self.rp.verify(json.loads(json.dumps(credential)), session_id=self.session)
+        self.assertEqual(result["email"], self.account)
 
     def test_new_handles_are_stable_opaque_and_bounded(self) -> None:
         handle = self.backend.get_user_handle(self.account)
@@ -127,11 +159,9 @@ class TestAssertionIdentity(unittest.TestCase):
         self.auth_data = self.auth_data[:-4] + (9).to_bytes(4, "big")
         with self.assertRaises(SignatureVerificationError) as rejected:
             self.rp.verify(
-                self.auth_data,
-                client_data_json=self.issue(),
-                signature=b"",
-                user_handle=None,
-                raw_id=self.credential_id,
+                authentication_json(
+                    self.credential_id, client_data=self.issue(), auth_data=self.auth_data, signature=b""
+                ),
                 session_id=self.session,
             )
         self.assertIsInstance(rejected.exception.__cause__, InvalidSignature)
@@ -176,11 +206,7 @@ class TestAssertionIdentity(unittest.TestCase):
         for raw_id in (self.credential_id, b"replacement"):
             with self.subTest(raw_id=raw_id), self.assertRaises(VerificationError):
                 self.rp.verify(
-                    self.auth_data,
-                    client_data_json=client_data,
-                    signature=b"",
-                    user_handle=None,
-                    raw_id=raw_id,
+                    authentication_json(raw_id, client_data=client_data, auth_data=self.auth_data, signature=b""),
                     session_id=self.session,
                 )
         result = self.authenticate(client_data, b"sibling", sibling_key)
@@ -195,11 +221,7 @@ class TestAssertionIdentity(unittest.TestCase):
         for raw_id in (b"foreign", b"added later"):
             with self.subTest(raw_id=raw_id), self.assertRaisesRegex(VerificationError, "issued challenge"):
                 self.rp.verify(
-                    self.auth_data,
-                    client_data_json=client_data,
-                    signature=b"",
-                    user_handle=None,
-                    raw_id=raw_id,
+                    authentication_json(raw_id, client_data=client_data, auth_data=self.auth_data, signature=b""),
                     session_id=self.session,
                 )
 
@@ -210,11 +232,13 @@ class TestAssertionIdentity(unittest.TestCase):
             self.assertRaises(VerificationError),
         ):
             self.rp.verify(
-                self.auth_data,
-                client_data_json=client_data,
-                signature=b"",
-                user_handle=b"new handle",
-                raw_id=self.credential_id,
+                authentication_json(
+                    self.credential_id,
+                    client_data=client_data,
+                    auth_data=self.auth_data,
+                    signature=b"",
+                    user_handle=b"new handle",
+                ),
                 session_id=self.session,
             )
 
@@ -228,7 +252,9 @@ class TestAssertionIdentity(unittest.TestCase):
             self.assertRaises(VerificationError),
         ):
             self.rp.register(
-                client_data, attestation_object=cbor2.dumps({}), email=self.account, session_id=self.session
+                registration_json(b"id", client_data=client_data, attestation=cbor2.dumps({})),
+                email=self.account,
+                session_id=self.session,
             )
 
     def test_dynamodb_preserves_issued_credentials(self) -> None:

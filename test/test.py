@@ -16,6 +16,7 @@ sys.path.insert(0, os.path.abspath(os.path.join(os.path.dirname(__file__), "..")
 from pywarp import Credential, RelyingPartyManager, SignatureVerificationError, VerificationError  # noqa:E402
 from pywarp.backends import Challenge, ChallengeAccount, CredentialStorageBackend  # noqa:E402
 from pywarp.cose import Algorithms, EC2Params, KeyTypes, Params  # noqa:E402
+from pywarp.util import b64url_encode  # noqa:E402
 
 
 class MemoryBackend(CredentialStorageBackend):
@@ -100,6 +101,35 @@ class MemoryBackend(CredentialStorageBackend):
                 raise VerificationError("The signature counter did not advance")
             self.sign_counts[email, credential.id] = sign_count
             del self.challenges[challenge.value]
+
+
+def registration_json(raw_id: bytes, *, client_data: bytes, attestation: bytes) -> dict[str, object]:
+    return {
+        "type": "public-key",
+        "id": b64url_encode(raw_id),
+        "rawId": b64url_encode(raw_id),
+        "response": {"clientDataJSON": b64url_encode(client_data), "attestationObject": b64url_encode(attestation)},
+        "clientExtensionResults": {},
+    }
+
+
+def authentication_json(
+    raw_id: bytes, *, client_data: bytes, auth_data: bytes, signature: bytes, user_handle: bytes | None = None
+) -> dict[str, object]:
+    response = {
+        "clientDataJSON": b64url_encode(client_data),
+        "authenticatorData": b64url_encode(auth_data),
+        "signature": b64url_encode(signature),
+    }
+    if user_handle is not None:
+        response["userHandle"] = b64url_encode(user_handle)
+    return {
+        "type": "public-key",
+        "id": b64url_encode(raw_id),
+        "rawId": b64url_encode(raw_id),
+        "response": response,
+        "clientExtensionResults": {},
+    }
 
 
 def make_ec_credential(credential_id: bytes) -> tuple[Credential, ec.EllipticCurvePrivateKey]:

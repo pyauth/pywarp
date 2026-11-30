@@ -8,7 +8,7 @@ import cbor2
 from cryptography import x509
 
 from pywarp import AttestationError, CertificateTrust, RelyingPartyManager, VerificationError
-from test import MemoryBackend
+from test import MemoryBackend, registration_json
 
 
 class TestNoneAttestation(unittest.TestCase):
@@ -32,17 +32,18 @@ class TestNoneAttestation(unittest.TestCase):
                 with patch("pywarp.rp.secrets.token_bytes", return_value=bytes.fromhex(registration["challenge"])):
                     options = rp.get_registration_options(email, session_id="session")
                 self.assertEqual(options["attestation"], preference)
-                client_data = bytes.fromhex(registration["clientDataJSON"])
-                attestation = bytes.fromhex(registration["attestationObject"])
+                credential_id = bytes.fromhex(fixtures["vectors"][0]["credentialId"])
+                response = registration_json(
+                    credential_id,
+                    client_data=bytes.fromhex(registration["clientDataJSON"]),
+                    attestation=bytes.fromhex(registration["attestationObject"]),
+                )
                 if accepted:
-                    rp.register(client_data, attestation_object=attestation, email=email, session_id="session")
-                    self.assertEqual(
-                        backend.get_credential_ids_for_user(email),
-                        [bytes.fromhex(fixtures["vectors"][0]["credentialId"])],
-                    )
+                    rp.register(response, email=email, session_id="session")
+                    self.assertEqual(backend.get_credential_ids_for_user(email), [credential_id])
                 else:
                     with self.assertRaisesRegex(AttestationError, "None attestation is disabled"):
-                        rp.register(client_data, attestation_object=attestation, email=email, session_id="session")
+                        rp.register(response, email=email, session_id="session")
 
     def test_none_requires_policy_and_empty_statement(self) -> None:
         fixtures = json.loads((Path(__file__).parent / "fixtures/webauthn-3.json").read_text())
@@ -61,8 +62,11 @@ class TestNoneAttestation(unittest.TestCase):
                 obj["attStmt"] = statement
                 with self.assertRaises(VerificationError):
                     rp.register(
-                        bytes.fromhex(registration["clientDataJSON"]),
-                        attestation_object=cbor2.dumps(obj),
+                        registration_json(
+                            bytes.fromhex(fixtures["vectors"][0]["credentialId"]),
+                            client_data=bytes.fromhex(registration["clientDataJSON"]),
+                            attestation=cbor2.dumps(obj),
+                        ),
                         email="user@example.org",
                         session_id="session",
                     )

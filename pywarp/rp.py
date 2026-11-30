@@ -54,20 +54,46 @@ def _client_data(raw: bytes, *, expected_type: str) -> dict[str, object]:
     return data
 
 
+def _decode_base64url(value: str) -> bytes:
+    decoded = b64url_decode(value)
+    if b64url_encode(decoded) != value:
+        raise ValueError("Expected unpadded base64url")
+    return decoded
+
+
 def _decode_challenge(challenge: object) -> bytes:
     if not isinstance(challenge, str):
         raise ChallengeError("Missing or invalid ceremony challenge")
     try:
-        value = b64url_decode(challenge)
+        return _decode_base64url(challenge)
     except ValueError as exc:
         raise ChallengeError("Invalid challenge encoding") from exc
-    if b64url_encode(value) != challenge:
-        raise ChallengeError("Invalid challenge encoding")
-    return value
 
 
 def _credential_descriptors(credential_ids: list[bytes]) -> list[dict[str, str]]:
     return [{"type": "public-key", "id": b64url_encode(credential_id)} for credential_id in credential_ids]
+
+
+def _credential_bytes(fields: Mapping[str, object], *, member: str) -> bytes:
+    value = fields.get(member)
+    if not isinstance(value, str):
+        raise CredentialError(f"Expected a base64url string for {member}")
+    try:
+        return _decode_base64url(value)
+    except ValueError as exc:
+        raise CredentialError(f"Invalid base64url encoding for {member}") from exc
+
+
+def _credential_response(credential: Mapping[str, object]) -> tuple[bytes, Mapping[str, object]]:
+    if not isinstance(credential, Mapping) or credential.get("type") != "public-key":
+        raise CredentialError("Expected a public-key credential")
+    raw_id = _credential_bytes(credential, member="rawId")
+    if not raw_id or credential.get("id") != credential["rawId"]:
+        raise CredentialError("Credential id and rawId must identify the same credential")
+    response = credential.get("response")
+    if not isinstance(response, Mapping):
+        raise CredentialError("Expected a credential response object")
+    return raw_id, response
 
 
 def _decode_attestation(data: bytes) -> tuple[str, bytes, dict[str, object]]:
@@ -238,12 +264,21 @@ class RelyingPartyManager:
         return options
 
     # https://www.w3.org/TR/webauthn-3/#sctn-registering-a-new-credential
-    def register(
-        self, client_data_json: bytes, *, attestation_object: bytes, email: str, session_id: str
-    ) -> dict[str, bool]:
-        """Register the credential for the email supplied when issuing the registration options."""
+    def register(self, credential_json: Mapping[str, object], *, email: str, session_id: str) -> dict[str, bool]:
+        """Register the credential returned by ``navigator.credentials.create()`` for the supplied email.
+
+        Pass the parsed JSON body produced by the browser's ``credential.toJSON()``.
+        PyWARP decodes the base64url fields and uses the original client data bytes.
+
+        .. code-block:: python
+
+           rp.register(credential_json, email=email, session_id=session_id)
+        """
         if not re.match(r"[^@]+@[^@]+\.[^@]+", email):
             raise CredentialError("Invalid email address")
+        raw_id, response = _credential_response(credential_json)
+        client_data_json = _credential_bytes(response, member="clientDataJSON")
+        attestation_object = _credential_bytes(response, member="attestationObject")
         client_data_hash = hashlib.sha256(client_data_json).digest()
         client_data = _client_data(client_data_json, expected_type="webauthn.create")
         backend = self.storage_backend
@@ -301,6 +336,8 @@ class RelyingPartyManager:
             )
         else:
             raise AttestationError("Unsupported attestation format")
+        if credential.id != raw_id:
+            raise CredentialError("Credential ID does not match the attested credential")
         if credential.public_key.algorithm not in _CREDENTIAL_ALGORITHMS:
             raise CredentialError("Credential algorithm was not offered for this registration")
         backend.consume_challenge(challenge, email=account.email)
@@ -312,16 +349,29 @@ class RelyingPartyManager:
     # https://www.w3.org/TR/webauthn-3/#sctn-verifying-assertion
     def verify(
         self,
-        authenticator_data: bytes,
+        credential_json: Mapping[str, object],
         *,
-        client_data_json: bytes,
-        signature: bytes,
-        user_handle: bytes | None,
-        raw_id: bytes,
         email: str | None = None,
         session_id: str,
     ) -> VerifiedAssertion:
-        """Verify the assertion and return the account email bound to the challenge."""
+        """Verify the browser assertion and return the account bound to the challenge.
+
+        Pass the parsed ``credential.toJSON()`` result from ``navigator.credentials.get()``.
+        If PRF results are used for client-side encryption, remove
+        ``clientExtensionResults.prf.results`` in the browser before sending the credential.
+
+        .. code-block:: python
+
+           assertion = rp.verify(credential_json, session_id=session_id)
+           email = assertion["email"]
+        """
+        raw_id, response = _credential_response(credential_json)
+        client_data_json = _credential_bytes(response, member="clientDataJSON")
+        authenticator_data = _credential_bytes(response, member="authenticatorData")
+        signature = _credential_bytes(response, member="signature")
+        user_handle = (
+            _credential_bytes(response, member="userHandle") if response.get("userHandle") is not None else None
+        )
         client_data_hash = hashlib.sha256(client_data_json).digest()
         client_data = _client_data(client_data_json, expected_type="webauthn.get")
         backend = self.storage_backend
@@ -331,7 +381,7 @@ class RelyingPartyManager:
         account = backend.get_challenge_account(challenge)
         if email is not None and email != account.email:
             raise CredentialError("Challenge belongs to another account")
-        if not raw_id or raw_id not in account.credential_ids:
+        if raw_id not in account.credential_ids:
             raise ChallengeError("Credential ID does not match the issued challenge")
         if account.user_handle is None or account.user_handle != backend.get_user_handle(account.email):
             raise CredentialError("The account user handle has changed")

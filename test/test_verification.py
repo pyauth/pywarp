@@ -22,6 +22,7 @@ from pywarp import (
 from pywarp.backends import Challenge, ChallengeAccount, CredentialStorageBackend
 from pywarp.fido.metadata import FIDOMetadataClient
 from pywarp.util import b64url_encode
+from test import authentication_json, registration_json
 
 
 class TestVerification(unittest.TestCase):
@@ -33,7 +34,9 @@ class TestVerification(unittest.TestCase):
         manager = RelyingPartyManager("Example", rp_id="example.com", credential_storage_backend=backend)
         client_data = json.dumps({"type": "webauthn.create", "challenge": b64url_encode(bytes(32))}).encode()
         with self.assertRaises(ClientDataError) as invalid_json:
-            manager.register(b"", attestation_object=b"", email=email, session_id="session")
+            manager.register(
+                registration_json(b"id", client_data=b"", attestation=b""), email=email, session_id="session"
+            )
         self.assertIsInstance(invalid_json.exception.__cause__, json.JSONDecodeError)
 
         for label, encoded, cause in (
@@ -42,7 +45,11 @@ class TestVerification(unittest.TestCase):
             ("missing member", cbor2.dumps({}), KeyError),
         ):
             with self.subTest(label=label), self.assertRaises(AttestationError) as invalid_attestation:
-                manager.register(client_data, attestation_object=encoded, email=email, session_id="session")
+                manager.register(
+                    registration_json(b"id", client_data=client_data, attestation=encoded),
+                    email=email,
+                    session_id="session",
+                )
             self.assertIsInstance(invalid_attestation.exception.__cause__, cause)
         for encoded in (
             cbor2.dumps([]),
@@ -50,13 +57,19 @@ class TestVerification(unittest.TestCase):
             cbor2.dumps({"fmt": "none", "authData": "", "attStmt": {}}),
         ):
             with self.subTest(encoded=encoded), self.assertRaises(AttestationError):
-                manager.register(client_data, attestation_object=encoded, email=email, session_id="session")
+                manager.register(
+                    registration_json(b"id", client_data=client_data, attestation=encoded),
+                    email=email,
+                    session_id="session",
+                )
         backend.consume_challenge.assert_not_called()
         backend.add_credential_for_user.assert_not_called()
 
         backend.get_challenge_account.side_effect = OSError("database unavailable")
         with self.assertRaises(OSError) as outage:
-            manager.register(client_data, attestation_object=b"", email=email, session_id="session")
+            manager.register(
+                registration_json(b"id", client_data=client_data, attestation=b""), email=email, session_id="session"
+            )
         self.assertIs(outage.exception, backend.get_challenge_account.side_effect)
 
     def test_certificate_and_metadata_errors_preserve_causes(self) -> None:
@@ -114,15 +127,13 @@ class TestVerification(unittest.TestCase):
                         if ceremony == "webauthn.create":
                             attestation = cbor2.dumps({"fmt": "fido-u2f", "authData": auth_data, "attStmt": {}})
                             manager.register(
-                                client_data, attestation_object=attestation, email=email, session_id="session"
+                                registration_json(b"id", client_data=client_data, attestation=attestation),
+                                email=email,
+                                session_id="session",
                             )
                         else:
                             manager.verify(
-                                auth_data,
-                                client_data_json=client_data,
-                                signature=b"",
-                                user_handle=None,
-                                raw_id=b"id",
+                                authentication_json(b"id", client_data=client_data, auth_data=auth_data, signature=b""),
                                 email=email,
                                 session_id="session",
                             )

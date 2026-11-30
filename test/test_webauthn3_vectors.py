@@ -15,7 +15,7 @@ from cryptography import x509
 from pywarp import CertificateTrust, PRFInputs, PRFOutputs, PRFValues, RelyingPartyManager, VerificationError
 from pywarp.authenticators import AuthenticatorData
 from pywarp.util import b64url_decode, b64url_encode
-from test import MemoryBackend, make_ec_credential
+from test import MemoryBackend, authentication_json, make_ec_credential, registration_json
 
 
 class Vector(TypedDict):
@@ -107,23 +107,38 @@ class TestWebAuthn3Vectors(unittest.TestCase):
                 backend = MemoryBackend()
                 rp = self.relying_party(backend, trust)
                 registration = vector["registration"]
-                client_data = bytes.fromhex(registration["clientDataJSON"])
-                attestation = bytes.fromhex(registration["attestationObject"])
+                credential_json = registration_json(
+                    bytes.fromhex(vector["credentialId"]),
+                    client_data=bytes.fromhex(registration["clientDataJSON"]),
+                    attestation=bytes.fromhex(registration["attestationObject"]),
+                )
                 with published_challenge(rp, registration["challenge"]):
                     rp.get_registration_options(self.email, session_id=self.session)
                 if vector["name"] == "16.15":
                     with self.assertRaisesRegex(VerificationError, "^Unsupported attestation format$"):
-                        rp.register(
-                            client_data, attestation_object=attestation, email=self.email, session_id=self.session
-                        )
+                        rp.register(credential_json, email=self.email, session_id=self.session)
                     self.skipTest("Apple anonymous attestation is unsupported")
-                result = rp.register(
-                    client_data, attestation_object=attestation, email=self.email, session_id=self.session
-                )
+                result = rp.register(credential_json, email=self.email, session_id=self.session)
                 self.assertTrue(result["registered"])
                 self.assertEqual(
                     backend.get_credential_ids_for_user(self.email), [bytes.fromhex(vector["credentialId"])]
                 )
+
+    def test_registration_checks_the_browser_credential_id(self) -> None:
+        vector = self.fixtures["vectors"][0]
+        registration = vector["registration"]
+        backend = MemoryBackend()
+        rp = self.relying_party(backend)
+        with published_challenge(rp, registration["challenge"]):
+            rp.get_registration_options(self.email, session_id=self.session)
+        response = registration_json(
+            b"another credential",
+            client_data=bytes.fromhex(registration["clientDataJSON"]),
+            attestation=bytes.fromhex(registration["attestationObject"]),
+        )
+        with self.assertRaisesRegex(VerificationError, "does not match the attested credential"):
+            rp.register(response, email=self.email, session_id=self.session)
+        self.assertEqual(backend.get_credential_ids_for_user(self.email), [])
 
     def test_u2f_registration_requires_trusted_root(self) -> None:
         rp = self.relying_party(MemoryBackend())
@@ -133,8 +148,11 @@ class TestWebAuthn3Vectors(unittest.TestCase):
             rp.get_registration_options(self.email, session_id=self.session)
         with self.assertRaisesRegex(VerificationError, "Configure trusted attestation certificates for fido-u2f"):
             rp.register(
-                bytes.fromhex(registration["clientDataJSON"]),
-                attestation_object=bytes.fromhex(registration["attestationObject"]),
+                registration_json(
+                    bytes.fromhex(vector["credentialId"]),
+                    client_data=bytes.fromhex(registration["clientDataJSON"]),
+                    attestation=bytes.fromhex(registration["attestationObject"]),
+                ),
                 email=self.email,
                 session_id=self.session,
             )
@@ -159,11 +177,12 @@ class TestWebAuthn3Vectors(unittest.TestCase):
                 with published_challenge(rp, authentication["challenge"]):
                     rp.get_authentication_options(self.email, session_id=self.session)
                 result = rp.verify(
-                    bytes.fromhex(authentication["authenticatorData"]),
-                    client_data_json=bytes.fromhex(authentication["clientDataJSON"]),
-                    signature=bytes.fromhex(authentication["signature"]),
-                    user_handle=None,
-                    raw_id=raw_id,
+                    authentication_json(
+                        raw_id,
+                        client_data=bytes.fromhex(authentication["clientDataJSON"]),
+                        auth_data=bytes.fromhex(authentication["authenticatorData"]),
+                        signature=bytes.fromhex(authentication["signature"]),
+                    ),
                     session_id=self.session,
                 )
                 self.assertTrue(result["verified"])

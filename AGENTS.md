@@ -1,5 +1,7 @@
 # Agent guidance
 
+Ask the maintainer before narrowing the package's supported registration or authentication behavior.
+
 ## Python API signatures
 
 Package functions and static methods may accept at most one positional argument. For instance methods, class methods, and handwritten constructors, allow at most one positional argument after `self` or `cls`. Declare every subsequent parameter keyword-only and pass it by name.

@@ -89,9 +89,11 @@ class TestRelyingPartyOrigins(unittest.TestCase):
             setattr(self.rp, "rp_id", None)
 
     def test_invalid_configuration(self) -> None:
+        with self.assertRaisesRegex(TypeError, "credential_storage_backend"):
+            RelyingPartyManager("Example", rp_id="example.com")  # type: ignore[call-arg]
         for rp_id in ("", "https://example.com", "example.com:443", "*.example.com", "faß.de", "a" * 64 + ".com"):
             with self.subTest(rp_id=rp_id), self.assertRaises(ValueError):
-                RelyingPartyManager("Example", rp_id=rp_id)
+                RelyingPartyManager("Example", rp_id=rp_id, credential_storage_backend=self.backend)
         for origins in (
             [],
             ["http://example.com"],
@@ -100,7 +102,9 @@ class TestRelyingPartyOrigins(unittest.TestCase):
             ["https://faß.de"],
         ):
             with self.subTest(origins=origins), self.assertRaises(ValueError):
-                RelyingPartyManager("Example", rp_id="example.com", expected_origins=origins)
+                RelyingPartyManager(
+                    "Example", rp_id="example.com", credential_storage_backend=self.backend, expected_origins=origins
+                )
 
     def test_internationalized_rp_uses_browser_ascii_name(self) -> None:
         self.rp = RelyingPartyManager("Example", rp_id="XN--FA-HIA.DE", credential_storage_backend=self.backend)

@@ -102,6 +102,11 @@ class RelyingPartyManager:
     Use the browser's ASCII hostname (punycode for internationalized domains).
     The default expected origin is `https://<rp_id>`. To serve multiple origins or
     a non-default port, provide their serialized HTTPS origins in `expected_origins`.
+
+    Registration requests and accepts `none` attestation by default. Configuring
+    trusted certificates or self-attestation requests direct attestation. Set
+    `allow_none_attestation=True` to also accept a response without attestation
+    in that configuration.
     """
 
     challenge_lifetime = timedelta(seconds=60)
@@ -112,17 +117,24 @@ class RelyingPartyManager:
         rp_name: str,
         *,
         rp_id: str,
-        credential_storage_backend: CredentialStorageBackend | None = None,
+        credential_storage_backend: CredentialStorageBackend,
         expected_origins: Collection[str] | None = None,
         attestation_trust: Mapping[str, CertificateTrust] | None = None,
-        allow_none_attestation: bool = False,
+        allow_none_attestation: bool | None = None,
         allow_self_attestation: bool = False,
     ) -> None:
+        if credential_storage_backend is None:
+            raise TypeError("A credential storage backend is required")
         self.storage_backend = credential_storage_backend
         self.rp_name = rp_name
         self._attestation_trust = dict(attestation_trust or {})
-        self._allow_none_attestation = allow_none_attestation
         self._allow_self_attestation = allow_self_attestation
+        self._attestation = (
+            "direct" if self._attestation_trust or allow_self_attestation or allow_none_attestation is False else "none"
+        )
+        self._allow_none_attestation = (
+            self._attestation == "none" if allow_none_attestation is None else allow_none_attestation
+        )
         self._rp_id = _ascii_hostname(rp_id)
         origins = (f"https://{self.rp_id}",) if expected_origins is None else expected_origins
         self._expected_origins = frozenset(origins)
@@ -150,11 +162,6 @@ class RelyingPartyManager:
         if auth_data.rp_id_hash != hashlib.sha256(self.rp_id.encode("ascii")).digest():
             raise AuthenticatorDataError("Unexpected authenticator RP ID hash")
 
-    def _require_storage_backend(self) -> CredentialStorageBackend:
-        if self.storage_backend is None:
-            raise AttributeError("A credential storage backend is required")
-        return self.storage_backend
-
     def get_registration_options(
         self,
         email: str,
@@ -168,7 +175,7 @@ class RelyingPartyManager:
         challenge = Challenge.for_session(
             secrets.token_bytes(self.challenge_size), session_id=session_id, purpose="registration"
         )
-        backend = self._require_storage_backend()
+        backend = self.storage_backend
         user_handle = backend.get_user_handle(email)
         if not isinstance(user_handle, bytes) or not 1 <= len(user_handle) <= 64 or user_handle == email.encode():
             raise CredentialError("Enrollment requires an opaque user handle of 1 to 64 bytes")
@@ -188,7 +195,7 @@ class RelyingPartyManager:
             "pubKeyCredParams": [{"type": "public-key", "alg": alg} for alg in _CREDENTIAL_ALGORITHMS],
             "timeout": int(self.challenge_lifetime.total_seconds() * 1000),
             "excludeCredentials": _credential_descriptors(backend.get_credential_ids_for_user(email)),
-            "attestation": "direct",
+            "attestation": self._attestation,
         }
         if prf is not None:
             options["extensions"] = {"prf": prf.as_json()}
@@ -204,7 +211,7 @@ class RelyingPartyManager:
         self, email: str, *, session_id: str, prf: PRFInputs | None = None
     ) -> _AuthenticationOptions:
         """Return browser request options with an unpadded base64url challenge."""
-        backend = self._require_storage_backend()
+        backend = self.storage_backend
         credential_ids = backend.get_credential_ids_for_user(email)
         if not credential_ids or not all(credential_ids):
             raise CredentialError("No usable credentials for this account")
@@ -239,7 +246,7 @@ class RelyingPartyManager:
             raise CredentialError("Invalid email address")
         client_data_hash = hashlib.sha256(client_data_json).digest()
         client_data = _client_data(client_data_json, expected_type="webauthn.create")
-        backend = self._require_storage_backend()
+        backend = self.storage_backend
         challenge = Challenge.for_session(
             _decode_challenge(client_data.get("challenge")), session_id=session_id, purpose="registration"
         )
@@ -317,7 +324,7 @@ class RelyingPartyManager:
         """Verify the assertion and return the account email bound to the challenge."""
         client_data_hash = hashlib.sha256(client_data_json).digest()
         client_data = _client_data(client_data_json, expected_type="webauthn.get")
-        backend = self._require_storage_backend()
+        backend = self.storage_backend
         challenge = Challenge.for_session(
             _decode_challenge(client_data.get("challenge")), session_id=session_id, purpose="authentication"
         )

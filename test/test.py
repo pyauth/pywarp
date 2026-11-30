@@ -152,12 +152,26 @@ class TestPyWARP(unittest.TestCase):
         backend = MemoryBackend()
         email = "user@example.com"
         rp = RelyingPartyManager(__name__, rp_id="example.com", credential_storage_backend=backend)
-        with self.assertRaises(VerificationError):
-            rp.get_authentication_options(email, session_id="session")
-        self.assertFalse(backend.challenges)
+        unknown = rp.get_authentication_options(email, session_id="session")
+        self.assertNotIn(email, backend.user_handles)
         opts = rp.get_registration_options(email=email, session_id="session")
         self.assertEqual(opts["excludeCredentials"], [])
+        self.assertEqual(opts["authenticatorSelection"], {"residentKey": "preferred"})
         self.assertNotIn("extensions", opts)
+        unenrolled = rp.get_authentication_options(email, session_id="session")
+        for challenge, account, _ in backend.challenges.values():
+            if challenge.purpose == "authentication":
+                self.assertEqual(account.email, email)
+                self.assertFalse(account.credential_ids)
+        for key_id in (b"first", b"second"):
+            backend.add_credential_for_user(email, credential=make_ec_credential(key_id)[0], sign_count=0)
+        enrolled = rp.get_authentication_options(email, session_id="session")
+        responses = (unknown, unenrolled, enrolled)
+        self.assertEqual(len({options["challenge"] for options in responses}), 3)
+        for options in responses:
+            self.assertEqual(
+                {k: v for k, v in options.items() if k != "challenge"}, {"rpId": "example.com", "timeout": 60000}
+            )
 
     def test_verify_ec_credential(self) -> None:
         credential, private_key = make_ec_credential(b"id")

@@ -8,7 +8,7 @@ from cryptography import x509
 from cryptography.hazmat.primitives import hashes, serialization
 from cryptography.hazmat.primitives.asymmetric import ec
 
-from pywarp import CertificateTrust, VerificationError
+from pywarp import CertificateTrust, MetadataVerificationError, VerificationError
 from pywarp.fido.metadata import FIDOMetadataClient
 
 
@@ -43,10 +43,11 @@ class TestCertificateTrust(unittest.TestCase):
         other, _ = make_certificate("Different root", ca=True)
         payload = {
             "entries": [
+                {"attestationCertificateKeyIdentifiers": ["other-id"], "metadataStatement": {}},
                 {
                     "attestationCertificateKeyIdentifiers": ["id"],
                     "metadataStatement": {"attestationRootCertificates": []},
-                }
+                },
             ],
             "nextUpdate": (datetime.now(timezone.utc).date() + timedelta(days=1)).isoformat(),
             "no": 1,
@@ -58,6 +59,8 @@ class TestCertificateTrust(unittest.TestCase):
             check_signer = Mock(return_value=True)
             trusted = FIDOMetadataClient(CertificateTrust((root[0],)), check_signer_status=check_signer)
             self.assertEqual(trusted.metadata_for_key_id("id"), {"attestationRootCertificates": []})
+            with self.assertRaisesRegex(MetadataVerificationError, "attestation roots"):
+                trusted.metadata_for_key_id("other-id")
             check_signer.assert_called_once_with(signer, issuer=root[0])
             check_signer.return_value = False
             with self.assertRaisesRegex(VerificationError, "signer status"):

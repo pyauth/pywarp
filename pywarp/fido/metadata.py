@@ -8,8 +8,8 @@ import requests
 from cryptography import x509
 from cryptography.hazmat.primitives.asymmetric import ec, rsa
 
-from ..exceptions import VerificationError
-from ..trust import CertificateStatusCheck, CertificateTrust
+from ..exceptions import MetadataVerificationError
+from ..trust import CertificateStatusCheck, CertificateTrust, _certificate_errors, _load_certificate
 
 
 class _MetadataEntry(TypedDict, total=False):
@@ -28,30 +28,39 @@ class _MetadataStatement(TypedDict):
 
 
 def _https_origin(url: str) -> tuple[str, int]:
-    prepared = requests.Request("GET", url).prepare().url
+    try:
+        prepared = requests.Request("GET", url).prepare().url
+        parts = urlsplit(prepared or "")
+        port = parts.port
+    except (requests.RequestException, ValueError) as exc:
+        raise MetadataVerificationError("Invalid metadata HTTPS origin") from exc
     if prepared is None:
-        raise VerificationError("Missing metadata URL")
-    parts = urlsplit(prepared)
+        raise MetadataVerificationError("Missing metadata URL")
     if parts.scheme != "https" or not parts.hostname or parts.username is not None or parts.password is not None:
-        raise VerificationError("Invalid metadata HTTPS origin")
-    return parts.hostname, parts.port if parts.port is not None else 443
+        raise MetadataVerificationError("Invalid metadata HTTPS origin")
+    return parts.hostname, port if port is not None else 443
 
 
 def _signing_certificates(header: dict[str, Any], *, blob_url: str) -> list[x509.Certificate] | None:
     if "x5u" in header:
         url = header["x5u"]
         if not isinstance(url, str) or _https_origin(url) != _https_origin(blob_url):
-            raise VerificationError("Metadata certificate URL must have the same origin as the BLOB")
+            raise MetadataVerificationError("Metadata certificate URL must have the same origin as the BLOB")
         response = requests.get(url, timeout=10, allow_redirects=False)
         response.raise_for_status()
         if response.status_code != 200:
-            raise VerificationError("Metadata certificate URL did not return the chain")
-        return x509.load_pem_x509_certificates(response.content)
+            raise MetadataVerificationError("Metadata certificate URL did not return the chain")
+        with _certificate_errors():
+            return x509.load_pem_x509_certificates(response.content)
     if "x5c" in header:
         chain = header["x5c"]
         if not isinstance(chain, list) or not chain or not all(isinstance(item, str) for item in chain):
-            raise VerificationError("Invalid metadata signing certificate chain")
-        return [x509.load_der_x509_certificate(base64.b64decode(item, validate=True)) for item in chain]
+            raise MetadataVerificationError("Invalid metadata signing certificate chain")
+        try:
+            encoded = [base64.b64decode(item, validate=True) for item in chain]
+        except ValueError as exc:
+            raise MetadataVerificationError("Invalid base64 metadata signing certificate") from exc
+        return [_load_certificate(item) for item in encoded]
     return None
 
 
@@ -78,19 +87,24 @@ class FIDOMetadataClient:
             return self._metadata_toc
         res = requests.get(self.mds_url, timeout=10)
         res.raise_for_status()
-        header = jwt.get_unverified_header(res.content)
+        try:
+            header = jwt.get_unverified_header(res.content)
+        except jwt.PyJWTError as exc:
+            raise MetadataVerificationError("Invalid metadata signing header") from exc
         alg = header.get("alg")
         if alg not in ("RS256", "ES256"):
-            raise VerificationError("Unsupported metadata signature algorithm")
+            raise MetadataVerificationError("Unsupported metadata signature algorithm")
         certificates = _signing_certificates(header, blob_url=res.url)
         paths = (
             [self.signing_trust.verify(certificates)]
             if certificates is not None
             else [[root] for root in self.signing_trust.roots]
         )
+        last_signature_error = None
         for path in paths:
             signer = path[0]
-            key = signer.public_key()
+            with _certificate_errors():
+                key = signer.public_key()
             try:
                 if (
                     isinstance(key, ec.EllipticCurvePublicKey)
@@ -102,37 +116,56 @@ class FIDOMetadataClient:
                     payload = jwt.decode(res.content, key=key, algorithms=["RS256"])
                 else:
                     continue
-            except jwt.InvalidSignatureError:
+            except jwt.InvalidSignatureError as exc:
+                last_signature_error = exc
                 continue
+            except (jwt.PyJWTError, TypeError, ValueError, OverflowError) as exc:
+                raise MetadataVerificationError("Invalid signed metadata document") from exc
             issuer = path[1] if len(path) > 1 else signer
             if not self.check_signer_status(signer, issuer=issuer):
-                raise VerificationError("Metadata signer status is unavailable or invalid")
+                raise MetadataVerificationError("Metadata signer status is unavailable or invalid")
             if certificates is None:
                 # The configured trust anchor is itself the signing key when the JWS omits its chain.
                 now = datetime.now(timezone.utc)
                 if not signer.not_valid_before_utc <= now <= signer.not_valid_after_utc:
-                    raise VerificationError("Metadata signing anchor is outside its validity period")
-                try:
-                    usage = signer.extensions.get_extension_for_class(x509.KeyUsage).value
-                except x509.ExtensionNotFound:
-                    pass
-                else:
-                    if not usage.digital_signature:
-                        raise VerificationError("Metadata signing anchor does not permit digital signatures")
+                    raise MetadataVerificationError("Metadata signing anchor is outside its validity period")
+                with _certificate_errors():
+                    try:
+                        usage = signer.extensions.get_extension_for_class(x509.KeyUsage).value
+                    except x509.ExtensionNotFound:
+                        usage = None
+                if usage is not None and not usage.digital_signature:
+                    raise MetadataVerificationError("Metadata signing anchor does not permit digital signatures")
             break
         else:
-            raise VerificationError("No trusted certificate verifies the metadata signature")
-        if not isinstance(payload.get("nextUpdate"), str) or today >= date.fromisoformat(payload["nextUpdate"]):
-            raise VerificationError("Expired metadata statement")
+            if last_signature_error is not None:
+                raise MetadataVerificationError("Invalid metadata signature") from last_signature_error
+            raise MetadataVerificationError("No trusted signing key matches the metadata algorithm")
+        try:
+            next_update = date.fromisoformat(payload["nextUpdate"])
+        except (KeyError, ValueError, TypeError) as exc:
+            raise MetadataVerificationError("Invalid metadata nextUpdate date") from exc
+        if today >= next_update:
+            raise MetadataVerificationError("Expired metadata statement")
         if not isinstance(payload.get("entries"), list) or type(payload.get("no")) is not int:
-            raise VerificationError("Invalid metadata statement")
+            raise MetadataVerificationError("Invalid metadata statement")
         if self._metadata_toc is not None and payload["no"] <= self._metadata_toc["no"]:
-            raise VerificationError("Stale metadata sequence number")
+            raise MetadataVerificationError("Stale metadata sequence number")
         self._metadata_toc = cast(_MetadataTOC, payload)
         return self._metadata_toc
 
     def metadata_for_key_id(self, key_id: str) -> _MetadataStatement:
         for entry in self.metadata_toc["entries"]:
-            if key_id in entry.get("attestationCertificateKeyIdentifiers", []) and "metadataStatement" in entry:
-                return entry["metadataStatement"]
-        raise KeyError("No metadata found for key ID {}".format(key_id))
+            if not isinstance(entry, dict):
+                raise MetadataVerificationError("Invalid metadata entry")
+            identifiers = entry.get("attestationCertificateKeyIdentifiers", [])
+            if not isinstance(identifiers, list):
+                raise MetadataVerificationError("Invalid metadata key identifiers")
+            if key_id not in identifiers or "metadataStatement" not in entry:
+                continue
+            statement = entry["metadataStatement"]
+            roots = statement.get("attestationRootCertificates") if isinstance(statement, dict) else None
+            if not isinstance(roots, list) or not all(isinstance(item, str) for item in roots):
+                raise MetadataVerificationError("Invalid metadata attestation roots")
+            return statement
+        raise MetadataVerificationError(f"No metadata found for key ID {key_id}")

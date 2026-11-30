@@ -10,7 +10,7 @@ from cryptography.exceptions import InvalidSignature
 from cryptography.hazmat.primitives import hashes
 from cryptography.hazmat.primitives.asymmetric import ec
 
-from pywarp import RelyingPartyManager, VerificationError, VerifiedAssertion
+from pywarp import RelyingPartyManager, SignatureVerificationError, VerificationError, VerifiedAssertion
 from pywarp.backends import Challenge, ChallengeAccount, DynamoBackend
 from pywarp.util import b64url_decode, b64url_encode
 from test import MemoryBackend, make_ec_credential
@@ -91,7 +91,7 @@ class TestAssertionIdentity(unittest.TestCase):
                     email=email,
                     session_id=self.session,
                 )
-        with self.assertRaises(InvalidSignature):
+        with self.assertRaises(SignatureVerificationError):
             self.rp.verify(
                 self.auth_data,
                 client_data_json=client_data,
@@ -125,7 +125,7 @@ class TestAssertionIdentity(unittest.TestCase):
             with self.subTest(counter=counter), self.assertRaisesRegex(VerificationError, "counter"):
                 self.authenticate(self.issue(), self.credential_id, self.private_key)
         self.auth_data = self.auth_data[:-4] + (9).to_bytes(4, "big")
-        with self.assertRaises(InvalidSignature):
+        with self.assertRaises(SignatureVerificationError) as rejected:
             self.rp.verify(
                 self.auth_data,
                 client_data_json=self.issue(),
@@ -134,6 +134,7 @@ class TestAssertionIdentity(unittest.TestCase):
                 raw_id=self.credential_id,
                 session_id=self.session,
             )
+        self.assertIsInstance(rejected.exception.__cause__, InvalidSignature)
         self.assertEqual(self.backend.sign_counts[self.account, self.credential_id], 5)
 
     def test_either_issued_credential_can_authenticate(self) -> None:

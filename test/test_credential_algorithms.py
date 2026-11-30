@@ -1,11 +1,10 @@
 import unittest
 
 import cbor2
-from cryptography.exceptions import InvalidSignature
 from cryptography.hazmat.primitives import hashes
 from cryptography.hazmat.primitives.asymmetric import ed448, ed25519, padding, rsa
 
-from pywarp import Credential, VerificationError
+from pywarp import Credential, CredentialError, SignatureVerificationError, VerificationError
 from test import make_ec_credential
 
 
@@ -25,7 +24,7 @@ class TestCredentialAlgorithms(unittest.TestCase):
         data = b"assertion data"
         signature = key.sign(data, padding.PKCS1v15(), hashes.SHA256())
         credential.verify(signature, signed_data=data)
-        with self.assertRaises(InvalidSignature):
+        with self.assertRaises(SignatureVerificationError):
             credential.verify(signature, signed_data=b"other data")
 
     def test_rs256_rejects_an_undersized_modulus(self) -> None:
@@ -34,7 +33,7 @@ class TestCredentialAlgorithms(unittest.TestCase):
         for width in (128, 256):
             with self.subTest(encoded_bytes=width):
                 encoded = cbor2.dumps({1: 3, 3: -257, -1: numbers.n.to_bytes(width, "big"), -2: b"\x01\x00\x01"})
-                with self.assertRaisesRegex(VerificationError, "2048 bits"):
+                with self.assertRaisesRegex(CredentialError, "2048 bits"):
                     Credential(b"id", credential_public_key=encoded)
 
     def test_edwards_signatures(self) -> None:
@@ -48,5 +47,5 @@ class TestCredentialAlgorithms(unittest.TestCase):
                 credential = Credential(b"id", credential_public_key=encoded)
                 signature = key.sign(data)
                 credential.verify(signature, signed_data=data)
-                with self.assertRaises(InvalidSignature):
+                with self.assertRaises(SignatureVerificationError):
                     credential.verify(signature, signed_data=b"other data")

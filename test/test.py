@@ -8,13 +8,12 @@ from secrets import token_bytes
 from threading import Lock
 
 import cbor2
-from cryptography.exceptions import InvalidSignature
 from cryptography.hazmat.primitives import hashes
 from cryptography.hazmat.primitives.asymmetric import ec
 
 sys.path.insert(0, os.path.abspath(os.path.join(os.path.dirname(__file__), "..")))
 
-from pywarp import Credential, RelyingPartyManager, VerificationError  # noqa:E402
+from pywarp import Credential, RelyingPartyManager, SignatureVerificationError, VerificationError  # noqa:E402
 from pywarp.backends import Challenge, ChallengeAccount, CredentialStorageBackend  # noqa:E402
 from pywarp.cose import Algorithms, EC2Params, KeyTypes, Params  # noqa:E402
 
@@ -135,7 +134,7 @@ class TestPyWARP(unittest.TestCase):
         data = b"signed data"
         signature = private_key.sign(data, ec.ECDSA(hashes.SHA256()))
         credential.verify(signature, signed_data=data)
-        with self.assertRaises(InvalidSignature):
+        with self.assertRaises(SignatureVerificationError):
             credential.verify(signature, signed_data=b"other data")
 
 

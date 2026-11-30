@@ -5,11 +5,10 @@ import unittest
 from unittest.mock import patch
 
 import cbor2
-from cryptography.exceptions import InvalidSignature
 from cryptography.hazmat.primitives import hashes
 from cryptography.hazmat.primitives.asymmetric import ec
 
-from pywarp import CertificateTrust, Credential, RelyingPartyManager, VerificationError
+from pywarp import CertificateTrust, Credential, RelyingPartyManager, SignatureVerificationError, VerificationError
 from pywarp.util import b64url_encode
 from test import MemoryBackend, make_ec_credential
 
@@ -127,7 +126,7 @@ class TestAccountEnrollment(unittest.TestCase):
                         email=owner,
                         session_id="session",
                     )
-                with self.assertRaises(InvalidSignature):
+                with self.assertRaises(SignatureVerificationError):
                     rp.verify(
                         auth_data,
                         client_data_json=client_data,

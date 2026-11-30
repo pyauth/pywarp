@@ -5,7 +5,7 @@ from secrets import token_bytes
 from typing import TYPE_CHECKING, Literal
 
 from .credentials import Credential
-from .exceptions import VerificationError
+from .exceptions import ChallengeError, CredentialError
 
 if TYPE_CHECKING:
     from pynamodb.expressions.condition import Condition
@@ -19,16 +19,16 @@ class Challenge:
 
     def __post_init__(self) -> None:
         if self.purpose not in {"registration", "authentication"}:
-            raise VerificationError("Unknown challenge type")
+            raise ChallengeError("Unknown challenge type")
         if len(self.value) < 16:
-            raise VerificationError("Invalid challenge")
+            raise ChallengeError("Invalid challenge")
 
     @classmethod
     def for_session(
         cls, value: bytes, *, session_id: str, purpose: Literal["registration", "authentication"]
     ) -> "Challenge":
         if not isinstance(session_id, str) or not session_id:
-            raise VerificationError("A server-side session ID is required")
+            raise ChallengeError("A server-side session ID is required")
         return cls(value, session_binding=hashlib.sha256(session_id.encode()).digest(), purpose=purpose)
 
 
@@ -136,7 +136,7 @@ class DynamoBackend(CredentialStorageBackend):
             user.update(actions=[model.user_handle.set(model.user_handle | token_bytes(32))])
         handle = user.user_handle
         if not isinstance(handle, bytes):
-            raise VerificationError("Missing stored user handle")
+            raise CredentialError("Missing stored user handle")
         return handle
 
     def get_credential_ids_for_user(self, email: str) -> list[bytes]:
@@ -149,12 +149,12 @@ class DynamoBackend(CredentialStorageBackend):
     def get_credential_for_user(self, email: str, *, credential_id: bytes) -> Credential:
         try:
             user = self.UserModel.get(email, consistent_read=True)
-        except self.UserModel.DoesNotExist:
-            raise VerificationError("Unknown credential for this account") from None
+        except self.UserModel.DoesNotExist as exc:
+            raise CredentialError("Unknown credential for this account") from exc
         record = user.credentials.attribute_values.get(credential_id.hex(), {})
         public_key = record.get("public_key")
         if not isinstance(public_key, bytes):
-            raise VerificationError("Unknown credential for this account")
+            raise CredentialError("Unknown credential for this account")
         return Credential(credential_id, credential_public_key=public_key)
 
     def add_credential_for_user(self, email: str, *, credential: Credential, sign_count: int) -> None:
@@ -164,7 +164,7 @@ class DynamoBackend(CredentialStorageBackend):
         self, email: str, *, credential: Credential, expected_credential_id: bytes, sign_count: int
     ) -> None:
         if not expected_credential_id:
-            raise VerificationError("The current credential ID is required for replacement")
+            raise CredentialError("The current credential ID is required for replacement")
         self._write_credential(
             email, credential=credential, expected_credential_id=expected_credential_id, sign_count=sign_count
         )
@@ -177,9 +177,9 @@ class DynamoBackend(CredentialStorageBackend):
         from pynamodb.expressions.update import Action
 
         if not credential.id:
-            raise VerificationError("The new credential must have an ID")
+            raise CredentialError("The new credential must have an ID")
         if credential.id == expected_credential_id:
-            raise VerificationError("The replacement credential ID must be new")
+            raise CredentialError("The replacement credential ID must be new")
         model = self.UserModel
         user = model(email)
         credentials = Path(model.credentials)
@@ -199,7 +199,7 @@ class DynamoBackend(CredentialStorageBackend):
             user.update(actions=actions, condition=condition)
         except UpdateError as exc:
             if exc.cause_response_code == "ConditionalCheckFailedException":
-                raise VerificationError("The account credential changed or already exists") from exc
+                raise CredentialError("The account credential changed or already exists") from exc
             raise
 
     def save_challenge(self, challenge: Challenge, *, account: ChallengeAccount, expires_at: datetime) -> None:
@@ -216,14 +216,14 @@ class DynamoBackend(CredentialStorageBackend):
     def get_challenge_account(self, challenge: Challenge) -> ChallengeAccount:
         try:
             record = self.ChallengeModel.get(challenge.value, consistent_read=True)
-        except self.ChallengeModel.DoesNotExist:
-            raise VerificationError("Invalid or expired challenge") from None
+        except self.ChallengeModel.DoesNotExist as exc:
+            raise ChallengeError("Invalid or expired challenge") from exc
         if (
             record.session_binding != challenge.session_binding
             or record.purpose != challenge.purpose
             or record.expires_at <= datetime.now(timezone.utc)
         ):
-            raise VerificationError("Invalid or expired challenge")
+            raise ChallengeError("Invalid or expired challenge")
         return ChallengeAccount(
             record.email, credential_ids=frozenset(record.credential_ids or ()), user_handle=record.user_handle
         )
@@ -236,7 +236,7 @@ class DynamoBackend(CredentialStorageBackend):
             model(challenge.value).delete(condition=self._challenge_condition(challenge, email=email))
         except DeleteError as exc:
             if exc.cause_response_code == "ConditionalCheckFailedException":
-                raise VerificationError("Invalid or expired challenge") from exc
+                raise ChallengeError("Invalid or expired challenge") from exc
             raise
 
     def _challenge_condition(self, challenge: Challenge, *, email: str) -> "Condition":
@@ -255,7 +255,7 @@ class DynamoBackend(CredentialStorageBackend):
         from pynamodb.transactions import TransactWrite
 
         if challenge.purpose != "authentication" or not credential.id:
-            raise VerificationError("Invalid authentication attempt")
+            raise ChallengeError("Invalid authentication attempt")
         users = self.UserModel
         entry = Path(users.credentials)[credential.id.hex()]
         current_key = entry["public_key"] == bytes(credential.public_key)
@@ -271,5 +271,5 @@ class DynamoBackend(CredentialStorageBackend):
                 )
         except TransactWriteError as exc:
             if any(reason and reason.code == "ConditionalCheckFailed" for reason in exc.cancellation_reasons):
-                raise VerificationError("Challenge, credential, or signature counter is no longer valid") from exc
+                raise ChallengeError("Challenge, credential, or signature counter is no longer valid") from exc
             raise

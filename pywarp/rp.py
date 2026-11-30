@@ -70,7 +70,7 @@ def _decode_challenge(challenge: object) -> bytes:
         raise ChallengeError("Invalid challenge encoding") from exc
 
 
-def _credential_descriptors(credential_ids: list[bytes]) -> list[dict[str, str]]:
+def _credential_descriptors(credential_ids: Collection[bytes]) -> list[dict[str, str]]:
     return [{"type": "public-key", "id": b64url_encode(credential_id)} for credential_id in credential_ids]
 
 
@@ -197,7 +197,7 @@ class RelyingPartyManager:
         session_id: str,
         prf: PRFInputs | None = None,
     ) -> dict[str, object]:
-        """Get the options for registering a credential for the given email."""
+        """Return registration options that prefer a discoverable credential for email-first sign-in."""
         challenge = Challenge.for_session(
             secrets.token_bytes(self.challenge_size), session_id=session_id, purpose="registration"
         )
@@ -221,6 +221,7 @@ class RelyingPartyManager:
             "pubKeyCredParams": [{"type": "public-key", "alg": alg} for alg in _CREDENTIAL_ALGORITHMS],
             "timeout": int(self.challenge_lifetime.total_seconds() * 1000),
             "excludeCredentials": _credential_descriptors(backend.get_credential_ids_for_user(email)),
+            "authenticatorSelection": {"residentKey": "preferred"},
             "attestation": self._attestation,
         }
         if prf is not None:
@@ -234,13 +235,28 @@ class RelyingPartyManager:
         return options
 
     def get_authentication_options(
-        self, email: str, *, session_id: str, prf: PRFInputs | None = None
+        self,
+        email: str,
+        *,
+        session_id: str,
+        credential_ids: Collection[bytes] | None = None,
+        prf: PRFInputs | None = None,
     ) -> _AuthenticationOptions:
-        """Return browser request options with an unpadded base64url challenge."""
+        """Start email-first sign-in with a discoverable credential.
+
+        By default, every email receives the same options apart from a fresh
+        challenge. PyWARP checks that the credential belongs to that account at sign-in.
+
+        Once the application has established the account (for example, by checking a
+        password), it can supply credential IDs for non-discoverable security keys.
+        IDs supplied here or in per-credential PRF inputs are visible to the browser.
+
+        .. code-block:: python
+
+           ids = backend.get_credential_ids_for_user(email)
+           options = rp.get_authentication_options(email, session_id=session_id, credential_ids=ids)
+        """
         backend = self.storage_backend
-        credential_ids = backend.get_credential_ids_for_user(email)
-        if not credential_ids or not all(credential_ids):
-            raise CredentialError("No usable credentials for this account")
         challenge = Challenge.for_session(
             secrets.token_bytes(self.challenge_size), session_id=session_id, purpose="authentication"
         )
@@ -249,16 +265,23 @@ class RelyingPartyManager:
             "challenge": b64url_encode(challenge.value),
             "rpId": self.rp_id,
             "timeout": int(self.challenge_lifetime.total_seconds() * 1000),
-            "allowCredentials": _credential_descriptors(credential_ids),
         }
+        if credential_ids is None and prf is not None and prf.eval_by_credential:
+            credential_ids = prf.eval_by_credential.keys()
+        account = backend.get_authentication_account(email)
+        if credential_ids:
+            options["allowCredentials"] = _credential_descriptors(credential_ids)
+            account = ChallengeAccount(
+                email,
+                credential_ids=account.credential_ids.intersection(credential_ids),
+                user_handle=account.user_handle,
+            )
         if prf is not None:
-            options["extensions"] = {"prf": prf.as_json(allowed_ids=credential_ids)}
+            options["extensions"] = {"prf": prf.as_json(allowed_ids=credential_ids or ())}
 
         backend.save_challenge(
             challenge,
-            account=ChallengeAccount(
-                email, credential_ids=frozenset(credential_ids), user_handle=backend.get_user_handle(email)
-            ),
+            account=account,
             expires_at=datetime.now(timezone.utc) + self.challenge_lifetime,
         )
         return options

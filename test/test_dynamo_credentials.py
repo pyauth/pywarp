@@ -4,7 +4,7 @@ from unittest.mock import call, patch
 from pynamodb.exceptions import UpdateError, VerboseClientError
 from pynamodb.expressions.operand import Path
 
-from pywarp import Credential, VerificationError
+from pywarp import Credential, RelyingPartyManager, VerificationError
 from pywarp.backends import Challenge, DynamoBackend
 from test import make_ec_credential
 
@@ -52,6 +52,30 @@ class TestDynamoCredentials(unittest.TestCase):
             with self.assertRaises(VerificationError):
                 self.backend.get_credential_for_user("other@example.org", credential_id=self.sibling_id)
             read.assert_called_with("other@example.org", consistent_read=True)
+
+    def test_sign_in_reads_once_and_writes_only_the_challenge(self) -> None:
+        rp = RelyingPartyManager("Example", rp_id="example.org", credential_storage_backend=self.backend)
+        self.row.user_handle = b"registered user"
+        for row in (self.row, self.model(self.email), None):
+            with (
+                self.subTest(row=row),
+                patch.object(
+                    self.model, "get", return_value=row, side_effect=self.model.DoesNotExist if row is None else None
+                ) as read,
+                patch.object(self.model, "update") as update_user,
+                patch.object(self.backend.ChallengeModel, "save", autospec=True) as save,
+            ):
+                options = rp.get_authentication_options(self.email, session_id="session")
+                self.assertNotIn("allowCredentials", options)
+                read.assert_called_once_with(self.email, consistent_read=True)
+                update_user.assert_not_called()
+                save.assert_called_once()
+                challenge = save.call_args.args[0]
+                if row is self.row:
+                    self.assertEqual(challenge.credential_ids, {self.first_id, self.sibling_id})
+                    self.assertEqual(challenge.user_handle, b"registered user")
+                else:
+                    self.assertFalse(challenge.credential_ids)
 
     def test_add_sets_only_one_map_entry(self) -> None:
         credential = Credential(self.sibling_id, credential_public_key=self.sibling_key)

@@ -10,7 +10,14 @@ from cryptography.exceptions import InvalidSignature
 from cryptography.hazmat.primitives import hashes
 from cryptography.hazmat.primitives.asymmetric import ec
 
-from pywarp import RelyingPartyManager, SignatureVerificationError, VerificationError, VerifiedAssertion
+from pywarp import (
+    PRFInputs,
+    PRFValues,
+    RelyingPartyManager,
+    SignatureVerificationError,
+    VerificationError,
+    VerifiedAssertion,
+)
 from pywarp.backends import Challenge, ChallengeAccount, DynamoBackend
 from pywarp.util import b64url_decode, b64url_encode
 from test import MemoryBackend, authentication_json, make_ec_credential, registration_json
@@ -32,12 +39,46 @@ class TestAssertionIdentity(unittest.TestCase):
     def issue(self) -> bytes:
         options = self.rp.get_authentication_options(self.account, session_id=self.session)
         challenge = json.loads(json.dumps(options))["challenge"]
-        allowed = options["allowCredentials"]
-        assert isinstance(allowed, list)
-        self.assertCountEqual(
-            [b64url_decode(item["id"]) for item in allowed], self.backend.get_credential_ids_for_user(self.account)
-        )
+        self.assertNotIn("allowCredentials", options)
         return json.dumps({"type": "webauthn.get", "origin": "https://" + self.rp_id, "challenge": challenge}).encode()
+
+    def test_suggested_credentials_do_not_disclose_membership(self) -> None:
+        sibling, sibling_key = make_ec_credential(b"sibling")
+        self.backend.add_credential_for_user(self.account, credential=sibling, sign_count=0)
+        requested = [self.credential_id, b"another key"]
+        expected = [{"type": "public-key", "id": b64url_encode(key)} for key in requested]
+        for by_prf in (False, True):
+            with self.subTest(by_prf=by_prf):
+                prf = PRFInputs(eval_by_credential=dict.fromkeys(requested, PRFValues(b"example"))) if by_prf else None
+                for email in (self.account, "missing@example.com"):
+                    options = self.rp.get_authentication_options(
+                        email, session_id=self.session, credential_ids=None if by_prf else requested, prf=prf
+                    )
+                    self.assertEqual(options["allowCredentials"], expected)
+                    if prf:
+                        self.assertEqual(options["extensions"], {"prf": prf.as_json(allowed_ids=requested)})
+                    data = json.dumps(
+                        {"type": "webauthn.get", "origin": "https://" + self.rp_id, "challenge": options["challenge"]}
+                    ).encode()
+                    with self.assertRaisesRegex(VerificationError, "issued challenge"):
+                        self.authenticate(data, b"sibling", sibling_key)
+                    if email == self.account:
+                        self.assertTrue(self.authenticate(data, self.credential_id, self.private_key)["verified"])
+                    else:
+                        with self.assertRaisesRegex(VerificationError, "issued challenge"):
+                            self.authenticate(data, self.credential_id, self.private_key)
+
+    def test_unknown_email_attempt_cannot_authenticate_after_enrollment(self) -> None:
+        email = "new@example.com"
+        options = self.rp.get_authentication_options(email, session_id=self.session)
+        self.assertNotIn("allowCredentials", options)
+        data = json.dumps(
+            {"type": "webauthn.get", "origin": "https://" + self.rp_id, "challenge": options["challenge"]}
+        ).encode()
+        credential, private_key = make_ec_credential(b"new")
+        self.backend.add_credential_for_user(email, credential=credential, sign_count=0)
+        with self.assertRaisesRegex(VerificationError, "issued challenge"):
+            self.authenticate(data, b"new", private_key)
 
     def authenticate(
         self,

@@ -123,7 +123,7 @@ class TestAccountEnrollment(unittest.TestCase):
         auth_data = struct.pack(">32sBI", hashlib.sha256(b"example.org").digest(), 1, 0)
         for selected_id, selected_key in zip(owner_ids, [first_key, second_key]):
             with self.subTest(selected_id=selected_id):
-                options = rp.get_authentication_options(owner, session_id="session")
+                options = rp.get_authentication_options(owner, session_id="session", credential_ids=owner_ids)
                 allowed = options["allowCredentials"]
                 assert isinstance(allowed, list)
                 self.assertCountEqual(allowed, [{"type": "public-key", "id": b64url_encode(i)} for i in owner_ids])

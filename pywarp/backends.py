@@ -54,6 +54,11 @@ class CredentialStorageBackend:
         """Get or create this account's persistent opaque WebAuthn user ID (1–64 bytes)."""
         raise NotImplementedError()
 
+    def get_authentication_account(self, email: str) -> ChallengeAccount:
+        """Read the enrolled credential IDs and user handle without creating an account."""
+        ids = frozenset(self.get_credential_ids_for_user(email))
+        return ChallengeAccount(email, credential_ids=ids, user_handle=self.get_user_handle(email) if ids else None)
+
     def get_credential_for_user(self, email: str, *, credential_id: bytes) -> Credential:
         """Return the named credential owned by the account, or raise VerificationError."""
         raise NotImplementedError()
@@ -140,11 +145,15 @@ class DynamoBackend(CredentialStorageBackend):
         return handle
 
     def get_credential_ids_for_user(self, email: str) -> list[bytes]:
+        return list(self.get_authentication_account(email).credential_ids)
+
+    def get_authentication_account(self, email: str) -> ChallengeAccount:
         try:
             user = self.UserModel.get(email, consistent_read=True)
         except self.UserModel.DoesNotExist:
-            return []
-        return [bytes.fromhex(key) for key in user.credentials.attribute_values]
+            return ChallengeAccount(email)
+        ids = frozenset(bytes.fromhex(key) for key in user.credentials.attribute_values)
+        return ChallengeAccount(email, credential_ids=ids, user_handle=user.user_handle)
 
     def get_credential_for_user(self, email: str, *, credential_id: bytes) -> Credential:
         try:

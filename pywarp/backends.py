@@ -25,11 +25,11 @@ class Challenge:
 
     @classmethod
     def for_session(
-        cls, value: bytes, session_id: str, purpose: Literal["registration", "authentication"]
+        cls, value: bytes, *, session_id: str, purpose: Literal["registration", "authentication"]
     ) -> "Challenge":
         if not isinstance(session_id, str) or not session_id:
             raise VerificationError("A server-side session ID is required")
-        return cls(value, hashlib.sha256(session_id.encode()).digest(), purpose)
+        return cls(value, session_binding=hashlib.sha256(session_id.encode()).digest(), purpose=purpose)
 
 
 @dataclass(frozen=True)
@@ -54,16 +54,16 @@ class CredentialStorageBackend:
         """Get or create this account's persistent opaque WebAuthn user ID (1–64 bytes)."""
         raise NotImplementedError()
 
-    def get_credential_for_user(self, email: str, credential_id: bytes) -> Credential:
+    def get_credential_for_user(self, email: str, *, credential_id: bytes) -> Credential:
         """Return the named credential owned by the account, or raise VerificationError."""
         raise NotImplementedError()
 
-    def add_credential_for_user(self, email: str, credential: Credential, *, sign_count: int) -> None:
+    def add_credential_for_user(self, email: str, *, credential: Credential, sign_count: int) -> None:
         """Add a key atomically, enforcing credential ID uniqueness within the account."""
         raise NotImplementedError()
 
     def replace_credential_for_user(
-        self, email: str, credential: Credential, *, expected_credential_id: bytes, sign_count: int
+        self, email: str, *, credential: Credential, expected_credential_id: bytes, sign_count: int
     ) -> None:
         """Rotate only the named key to an unused ID after the application authorizes replacement."""
         raise NotImplementedError()
@@ -146,7 +146,7 @@ class DynamoBackend(CredentialStorageBackend):
             return []
         return [bytes.fromhex(key) for key in user.credentials.attribute_values]
 
-    def get_credential_for_user(self, email: str, credential_id: bytes) -> Credential:
+    def get_credential_for_user(self, email: str, *, credential_id: bytes) -> Credential:
         try:
             user = self.UserModel.get(email, consistent_read=True)
         except self.UserModel.DoesNotExist:
@@ -155,20 +155,22 @@ class DynamoBackend(CredentialStorageBackend):
         public_key = record.get("public_key")
         if not isinstance(public_key, bytes):
             raise VerificationError("Unknown credential for this account")
-        return Credential(credential_id, public_key)
+        return Credential(credential_id, credential_public_key=public_key)
 
-    def add_credential_for_user(self, email: str, credential: Credential, *, sign_count: int) -> None:
-        self._write_credential(email, credential, expected_credential_id=None, sign_count=sign_count)
+    def add_credential_for_user(self, email: str, *, credential: Credential, sign_count: int) -> None:
+        self._write_credential(email, credential=credential, expected_credential_id=None, sign_count=sign_count)
 
     def replace_credential_for_user(
-        self, email: str, credential: Credential, *, expected_credential_id: bytes, sign_count: int
+        self, email: str, *, credential: Credential, expected_credential_id: bytes, sign_count: int
     ) -> None:
         if not expected_credential_id:
             raise VerificationError("The current credential ID is required for replacement")
-        self._write_credential(email, credential, expected_credential_id=expected_credential_id, sign_count=sign_count)
+        self._write_credential(
+            email, credential=credential, expected_credential_id=expected_credential_id, sign_count=sign_count
+        )
 
     def _write_credential(
-        self, email: str, credential: Credential, *, expected_credential_id: bytes | None, sign_count: int
+        self, email: str, *, credential: Credential, expected_credential_id: bytes | None, sign_count: int
     ) -> None:
         from pynamodb.exceptions import UpdateError
         from pynamodb.expressions.operand import Path
@@ -222,20 +224,22 @@ class DynamoBackend(CredentialStorageBackend):
             or record.expires_at <= datetime.now(timezone.utc)
         ):
             raise VerificationError("Invalid or expired challenge")
-        return ChallengeAccount(record.email, frozenset(record.credential_ids or ()), record.user_handle)
+        return ChallengeAccount(
+            record.email, credential_ids=frozenset(record.credential_ids or ()), user_handle=record.user_handle
+        )
 
     def consume_challenge(self, challenge: Challenge, *, email: str) -> None:
         from pynamodb.exceptions import DeleteError
 
         model = self.ChallengeModel
         try:
-            model(challenge.value).delete(condition=self._challenge_condition(challenge, email))
+            model(challenge.value).delete(condition=self._challenge_condition(challenge, email=email))
         except DeleteError as exc:
             if exc.cause_response_code == "ConditionalCheckFailedException":
                 raise VerificationError("Invalid or expired challenge") from exc
             raise
 
-    def _challenge_condition(self, challenge: Challenge, email: str) -> "Condition":
+    def _challenge_condition(self, challenge: Challenge, *, email: str) -> "Condition":
         model = self.ChallengeModel
         condition: Condition = (
             (model.session_binding == challenge.session_binding)
@@ -263,7 +267,7 @@ class DynamoBackend(CredentialStorageBackend):
                     users(email), actions=[counter.set(sign_count)], condition=current_key & counter_condition
                 )
                 transaction.delete(
-                    self.ChallengeModel(challenge.value), condition=self._challenge_condition(challenge, email)
+                    self.ChallengeModel(challenge.value), condition=self._challenge_condition(challenge, email=email)
                 )
         except TransactWriteError as exc:
             if any(reason and reason.code == "ConditionalCheckFailed" for reason in exc.cancellation_reasons):

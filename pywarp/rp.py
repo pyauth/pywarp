@@ -40,7 +40,7 @@ def _invalid_json_constant(value: str) -> None:
     raise ValueError(f"Invalid JSON constant {value}")
 
 
-def _client_data(raw: bytes, expected_type: str) -> dict[str, object]:
+def _client_data(raw: bytes, *, expected_type: str) -> dict[str, object]:
     try:
         data = json.loads(raw.decode("utf-8-sig", errors="replace"), parse_constant=_invalid_json_constant)
     except ValueError as exc:
@@ -87,9 +87,9 @@ class RelyingPartyManager:
     def __init__(
         self,
         rp_name: str,
+        *,
         rp_id: str,
         credential_storage_backend: CredentialStorageBackend | None = None,
-        *,
         expected_origins: Collection[str] | None = None,
     ) -> None:
         self.storage_backend = credential_storage_backend
@@ -112,7 +112,7 @@ class RelyingPartyManager:
     def rp_id(self) -> str:
         return self._rp_id
 
-    def _verify_rp_binding(self, client_data: dict[str, object], auth_data: AuthenticatorData) -> None:
+    def _verify_rp_binding(self, client_data: dict[str, object], *, auth_data: AuthenticatorData) -> None:
         origin = client_data.get("origin")
         if not isinstance(origin, str) or origin not in self._expected_origins:
             raise VerificationError("Unexpected WebAuthn origin")
@@ -129,14 +129,16 @@ class RelyingPartyManager:
     def get_registration_options(
         self,
         email: str,
+        *,
         display_name: str | None = None,
         icon: str | None = None,
-        *,
         session_id: str,
         prf: PRFInputs | None = None,
     ) -> dict[str, object]:
         """Get the options for registering a credential for the given email."""
-        challenge = Challenge.for_session(secrets.token_bytes(self.challenge_size), session_id, "registration")
+        challenge = Challenge.for_session(
+            secrets.token_bytes(self.challenge_size), session_id=session_id, purpose="registration"
+        )
         backend = self._require_storage_backend()
         user_handle = backend.get_user_handle(email)
         if not isinstance(user_handle, bytes) or not 1 <= len(user_handle) <= 64 or user_handle == email.encode():
@@ -177,7 +179,9 @@ class RelyingPartyManager:
         credential_ids = backend.get_credential_ids_for_user(email)
         if not credential_ids or not all(credential_ids):
             raise VerificationError("No usable credentials for this account")
-        challenge = Challenge.for_session(secrets.token_bytes(self.challenge_size), session_id, "authentication")
+        challenge = Challenge.for_session(
+            secrets.token_bytes(self.challenge_size), session_id=session_id, purpose="authentication"
+        )
 
         options: _AuthenticationOptions = {
             "challenge": b64url_encode(challenge.value),
@@ -190,30 +194,34 @@ class RelyingPartyManager:
 
         backend.save_challenge(
             challenge,
-            account=ChallengeAccount(email, frozenset(credential_ids), backend.get_user_handle(email)),
+            account=ChallengeAccount(
+                email, credential_ids=frozenset(credential_ids), user_handle=backend.get_user_handle(email)
+            ),
             expires_at=datetime.now(timezone.utc) + self.challenge_lifetime,
         )
         return options
 
     # https://www.w3.org/TR/webauthn-3/#sctn-registering-a-new-credential
     def register(
-        self, client_data_json: bytes, attestation_object: bytes, email: str, *, session_id: str
+        self, client_data_json: bytes, *, attestation_object: bytes, email: str, session_id: str
     ) -> dict[str, bool]:
         """Register the credential for the email supplied when issuing the registration options."""
         authenticator_attestation_response = cbor2.loads(attestation_object)
         if not re.match(r"[^@]+@[^@]+\.[^@]+", email):
             raise VerificationError("Invalid email address")
         client_data_hash = hashlib.sha256(client_data_json).digest()
-        client_data = _client_data(client_data_json, "webauthn.create")
+        client_data = _client_data(client_data_json, expected_type="webauthn.create")
         backend = self._require_storage_backend()
-        challenge = Challenge.for_session(_decode_challenge(client_data.get("challenge")), session_id, "registration")
+        challenge = Challenge.for_session(
+            _decode_challenge(client_data.get("challenge")), session_id=session_id, purpose="registration"
+        )
         account = backend.get_challenge_account(challenge)
         if account.email != email:
             raise VerificationError("Challenge belongs to another account")
         if account.user_handle != backend.get_user_handle(account.email):
             raise VerificationError("The account user handle has changed")
         authenticator_data = AuthenticatorData(authenticator_attestation_response["authData"])
-        self._verify_rp_binding(client_data, authenticator_data)
+        self._verify_rp_binding(client_data, auth_data=authenticator_data)
         if not authenticator_data.user_present:
             raise VerificationError("Registration requires user presence")
         # If user verification is required for this registration,
@@ -237,19 +245,21 @@ class RelyingPartyManager:
     def verify(
         self,
         authenticator_data: bytes,
+        *,
         client_data_json: bytes,
         signature: bytes,
         user_handle: bytes | None,
         raw_id: bytes,
         email: str | None = None,
-        *,
         session_id: str,
     ) -> VerifiedAssertion:
         """Verify the assertion and return the account email bound to the challenge."""
         client_data_hash = hashlib.sha256(client_data_json).digest()
-        client_data = _client_data(client_data_json, "webauthn.get")
+        client_data = _client_data(client_data_json, expected_type="webauthn.get")
         backend = self._require_storage_backend()
-        challenge = Challenge.for_session(_decode_challenge(client_data.get("challenge")), session_id, "authentication")
+        challenge = Challenge.for_session(
+            _decode_challenge(client_data.get("challenge")), session_id=session_id, purpose="authentication"
+        )
         account = backend.get_challenge_account(challenge)
         if email is not None and email != account.email:
             raise VerificationError("Challenge belongs to another account")
@@ -260,13 +270,13 @@ class RelyingPartyManager:
         if user_handle is not None and user_handle != account.user_handle:
             raise VerificationError("User handle does not match the challenge account")
         auth_data = AuthenticatorData(authenticator_data)
-        self._verify_rp_binding(client_data, auth_data)
+        self._verify_rp_binding(client_data, auth_data=auth_data)
         if not auth_data.user_present:
             raise VerificationError("Authentication requires user presence")
-        credential = backend.get_credential_for_user(account.email, raw_id)
+        credential = backend.get_credential_for_user(account.email, credential_id=raw_id)
         if credential.id != raw_id:
             raise VerificationError("Credential ID does not match the stored credential")
-        credential.verify(signature, auth_data.raw_auth_data + client_data_hash)
+        credential.verify(signature, signed_data=auth_data.raw_auth_data + client_data_hash)
         backend.complete_assertion(
             challenge, email=account.email, credential=credential, sign_count=auth_data.signature_counter
         )

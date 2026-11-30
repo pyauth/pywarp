@@ -1,4 +1,5 @@
-from typing import NamedTuple, TypedDict
+from dataclasses import dataclass
+from typing import TypedDict
 
 from cryptography import x509
 from cryptography.hazmat.primitives import hashes
@@ -11,7 +12,8 @@ from .exceptions import VerificationError
 from .fido.metadata import FIDOMetadataClient
 
 
-class ValidatedAttestation(NamedTuple):
+@dataclass(frozen=True)
+class ValidatedAttestation:
     type: str
     trust_path: str
     credential: Credential
@@ -45,7 +47,7 @@ class FIDOU2FAttestationStatement(AttestationStatement, FIDOMetadataClient):
         self.signature = att_stmt["sig"]
 
     def validate(
-        self, authenticator_data: AuthenticatorData, rp_id_hash: bytes, client_data_hash: bytes
+        self, authenticator_data: AuthenticatorData, *, rp_id_hash: bytes, client_data_hash: bytes
     ) -> ValidatedAttestation:
         # See https://www.w3.org/TR/webauthn-3/#sctn-fido-u2f-attestation, "Verification procedure"
         credential = authenticator_data.credential

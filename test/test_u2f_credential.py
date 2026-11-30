@@ -18,4 +18,4 @@ class TestU2FCredential(unittest.TestCase):
         for section in ("16.8", "16.10", "16.11"):
             auth = AuthenticatorData(statements[section]["authData"])
             with self.subTest(section=section), self.assertRaisesRegex(VerificationError, "ES256"):
-                verifier.validate(auth, auth.rp_id_hash, bytes(32))
+                verifier.validate(auth, rp_id_hash=auth.rp_id_hash, client_data_hash=bytes(32))

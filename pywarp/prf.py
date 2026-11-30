@@ -78,6 +78,7 @@ class PRFOutputs:
             if not isinstance(values, dict) or enabled is False:
                 raise VerificationError("Invalid PRF evaluation results")
             results = PRFValues(
-                _result_bytes(values.get("first")), _result_bytes(values["second"]) if "second" in values else None
+                _result_bytes(values.get("first")),
+                second=_result_bytes(values["second"]) if "second" in values else None,
             )
-        return cls(enabled, results)
+        return cls(enabled, results=results)

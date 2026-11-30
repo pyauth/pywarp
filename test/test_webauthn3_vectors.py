@@ -46,7 +46,9 @@ class PRFExample(TypedDict, total=False):
 
 
 def vector_values(values: dict[str, str]) -> PRFValues:
-    return PRFValues(bytes.fromhex(values["first"]), bytes.fromhex(values["second"]) if "second" in values else None)
+    return PRFValues(
+        bytes.fromhex(values["first"]), second=bytes.fromhex(values["second"]) if "second" in values else None
+    )
 
 
 @contextmanager
@@ -84,7 +86,7 @@ class TestWebAuthn3Vectors(unittest.TestCase):
         for vector in self.fixtures["vectors"]:
             with self.subTest(section=vector["name"], title=vector["title"]), self.check_vector_origin(vector["name"]):
                 backend = MemoryBackend()
-                rp = RelyingPartyManager("W3C", self.fixtures["rpId"], backend)
+                rp = RelyingPartyManager("W3C", rp_id=self.fixtures["rpId"], credential_storage_backend=backend)
                 registration = vector["registration"]
                 client_data = bytes.fromhex(registration["clientDataJSON"])
                 attestation = bytes.fromhex(registration["attestationObject"])
@@ -93,7 +95,9 @@ class TestWebAuthn3Vectors(unittest.TestCase):
                     rp.get_registration_options(self.email, session_id=self.session)
                 with patch.object(FIDOMetadataClient, "metadata_for_key_id", return_value=metadata) as lookup:
                     try:
-                        result = rp.register(client_data, attestation, self.email, session_id=self.session)
+                        result = rp.register(
+                            client_data, attestation_object=attestation, email=self.email, session_id=self.session
+                        )
                     except VerificationError as exc:
                         if str(exc) == "Unsupported attestation format" and fmt in {
                             "none",
@@ -117,7 +121,7 @@ class TestWebAuthn3Vectors(unittest.TestCase):
         for vector in self.fixtures["vectors"]:
             with self.subTest(section=vector["name"], title=vector["title"]), self.check_vector_origin(vector["name"]):
                 backend = MemoryBackend()
-                rp = RelyingPartyManager("W3C", self.fixtures["rpId"], backend)
+                rp = RelyingPartyManager("W3C", rp_id=self.fixtures["rpId"], credential_storage_backend=backend)
                 # Section 16 specifies using the registered public key regardless of support for its attestation format.
                 attestation = cbor2.loads(bytes.fromhex(vector["registration"]["attestationObject"]))
                 registration_data = AuthenticatorData(attestation["authData"])
@@ -126,16 +130,18 @@ class TestWebAuthn3Vectors(unittest.TestCase):
                     self.fail("Missing attested credential")
                 raw_id = bytes.fromhex(vector["credentialId"])
                 self.assertEqual(credential.id, raw_id)
-                backend.add_credential_for_user(self.email, credential, sign_count=registration_data.signature_counter)
+                backend.add_credential_for_user(
+                    self.email, credential=credential, sign_count=registration_data.signature_counter
+                )
                 authentication = vector["authentication"]
                 with published_challenge(rp, authentication["challenge"]):
                     rp.get_authentication_options(self.email, session_id=self.session)
                 result = rp.verify(
                     bytes.fromhex(authentication["authenticatorData"]),
-                    bytes.fromhex(authentication["clientDataJSON"]),
-                    bytes.fromhex(authentication["signature"]),
-                    None,
-                    raw_id,
+                    client_data_json=bytes.fromhex(authentication["clientDataJSON"]),
+                    signature=bytes.fromhex(authentication["signature"]),
+                    user_handle=None,
+                    raw_id=raw_id,
                     session_id=self.session,
                 )
                 self.assertTrue(result["verified"])
@@ -151,9 +157,9 @@ class TestWebAuthn3Vectors(unittest.TestCase):
                 inputs = example["inputs"]
                 default = vector_values(inputs["eval"]) if "eval" in inputs else None
                 per_key = {b64url_decode(k): vector_values(v) for k, v in inputs.get("evalByCredential", {}).items()}
-                prf = PRFInputs(default, per_key or None)
+                prf = PRFInputs(default, eval_by_credential=per_key or None)
                 backend = MemoryBackend()
-                rp = RelyingPartyManager("W3C", self.fixtures["rpId"], backend)
+                rp = RelyingPartyManager("W3C", rp_id=self.fixtures["rpId"], credential_storage_backend=backend)
                 if not per_key:
                     registration = rp.get_registration_options(self.email, session_id=self.session, prf=prf)
                     self.assertEqual(registration["extensions"], {"prf": prf.as_json()})
@@ -162,7 +168,9 @@ class TestWebAuthn3Vectors(unittest.TestCase):
                         PRFOutputs(enabled=True),
                     )
                 credential_id = next(iter(per_key), b"vector-key")
-                backend.add_credential_for_user(self.email, make_ec_credential(credential_id)[0], sign_count=0)
+                backend.add_credential_for_user(
+                    self.email, credential=make_ec_credential(credential_id)[0], sign_count=0
+                )
                 assertion = rp.get_authentication_options(self.email, session_id=self.session, prf=prf)
                 expected: dict[str, object] = {}
                 if "eval" in inputs:
@@ -181,7 +189,7 @@ class TestWebAuthn3Vectors(unittest.TestCase):
                     second = (
                         None if selected.second is None else first if selected.first == selected.second else bytes(32)
                     )
-                    values = PRFValues(first, second)
+                    values = PRFValues(first, second=second)
                     output = PRFOutputs.from_client_extensions(
                         {"prf": {"results": values.as_json()}}, registration=False
                     )

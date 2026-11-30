@@ -38,11 +38,11 @@ class TestDynamoCredentials(unittest.TestCase):
                 self.backend.get_credential_ids_for_user(self.email), [self.first_id, self.sibling_id]
             )
             for credential_id, key in ((self.first_id, self.first_key), (self.sibling_id, self.sibling_key)):
-                credential = self.backend.get_credential_for_user(self.email, credential_id)
+                credential = self.backend.get_credential_for_user(self.email, credential_id=credential_id)
                 self.assertEqual(credential.id, credential_id)
                 self.assertEqual(bytes(credential.public_key), key)
             with self.assertRaises(VerificationError):
-                self.backend.get_credential_for_user(self.email, b"missing")
+                self.backend.get_credential_for_user(self.email, credential_id=b"missing")
             self.assertTrue(
                 all(invocation == call(self.email, consistent_read=True) for invocation in read.call_args_list)
             )
@@ -50,28 +50,28 @@ class TestDynamoCredentials(unittest.TestCase):
         with patch.object(self.model, "get", side_effect=self.model.DoesNotExist) as read:
             self.assertEqual(self.backend.get_credential_ids_for_user("other@example.org"), [])
             with self.assertRaises(VerificationError):
-                self.backend.get_credential_for_user("other@example.org", self.sibling_id)
+                self.backend.get_credential_for_user("other@example.org", credential_id=self.sibling_id)
             read.assert_called_with("other@example.org", consistent_read=True)
 
     def test_add_sets_only_one_map_entry(self) -> None:
-        credential = Credential(self.sibling_id, self.sibling_key)
+        credential = Credential(self.sibling_id, credential_public_key=self.sibling_key)
         credentials = self.model.credentials
         entry = Path(credentials)[self.sibling_id.hex()]
         with patch.object(self.model, "update") as update:
-            self.backend.add_credential_for_user(self.email, credential, sign_count=7)
+            self.backend.add_credential_for_user(self.email, credential=credential, sign_count=7)
         initialize, append = update.call_args_list
         self.assertEqual(str(initialize.kwargs["actions"]), str([credentials.set(credentials | {})]))
         self.assertEqual(append.kwargs["actions"], [entry.set({"public_key": self.sibling_key, "sign_count": 7})])
         self.assertEqual(str(append.kwargs["condition"]), str(entry.does_not_exist()))
 
     def test_replace_checks_source_and_destination_in_one_write(self) -> None:
-        replacement = Credential(b"new", self.sibling_key)
+        replacement = Credential(b"new", credential_public_key=self.sibling_key)
         credentials = Path(self.model.credentials)
         source = credentials[self.sibling_id.hex()]
         destination = credentials[b"new".hex()]
         with patch.object(self.model, "update") as update:
             self.backend.replace_credential_for_user(
-                self.email, replacement, expected_credential_id=self.sibling_id, sign_count=2
+                self.email, credential=replacement, expected_credential_id=self.sibling_id, sign_count=2
             )
             update.assert_called_once()
             self.assertEqual(
@@ -86,7 +86,7 @@ class TestDynamoCredentials(unittest.TestCase):
             )
             with self.assertRaises(VerificationError):
                 self.backend.replace_credential_for_user(
-                    self.email, replacement, expected_credential_id=b"missing", sign_count=2
+                    self.email, credential=replacement, expected_credential_id=b"missing", sign_count=2
                 )
 
     def test_get_user_handle_uses_the_winning_conditional_update(self) -> None:
@@ -106,8 +106,8 @@ class TestDynamoCredentials(unittest.TestCase):
             update.assert_called_once()
 
     def test_assertion_commits_counter_and_consumption_together(self) -> None:
-        attempt = Challenge.for_session(bytes(32), "session", "authentication")
-        credential = Credential(self.sibling_id, self.sibling_key)
+        attempt = Challenge.for_session(bytes(32), session_id="session", purpose="authentication")
+        credential = Credential(self.sibling_id, credential_public_key=self.sibling_key)
         connection = self.model._get_connection().connection
         with patch.object(connection, "transact_write_items", return_value={}) as commit:
             self.backend.complete_assertion(attempt, email=self.email, credential=credential, sign_count=12)

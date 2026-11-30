@@ -23,7 +23,9 @@ class TestVerification(unittest.TestCase):
         def lookup(attempt: Challenge) -> ChallengeAccount:
             if attempt.value != challenge:
                 raise VerificationError("Unknown challenge")
-            return ChallengeAccount("user@example.com", frozenset({b"id"}), b"user@example.com")
+            return ChallengeAccount(
+                "user@example.com", credential_ids=frozenset({b"id"}), user_handle=b"user@example.com"
+            )
 
         backend.get_challenge_account.side_effect = lookup
         backend.get_user_handle.return_value = b"user@example.com"
@@ -50,9 +52,19 @@ class TestVerification(unittest.TestCase):
                     with self.assertRaisesRegex(VerificationError, error):
                         if ceremony == "webauthn.create":
                             attestation = cbor2.dumps({"fmt": "fido-u2f", "authData": auth_data})
-                            manager.register(client_data, attestation, email, session_id="session")
+                            manager.register(
+                                client_data, attestation_object=attestation, email=email, session_id="session"
+                            )
                         else:
-                            manager.verify(auth_data, client_data, b"", None, b"id", email, session_id="session")
+                            manager.verify(
+                                auth_data,
+                                client_data_json=client_data,
+                                signature=b"",
+                                user_handle=None,
+                                raw_id=b"id",
+                                email=email,
+                                session_id="session",
+                            )
                     backend.add_credential_for_user.assert_not_called()
                     backend.get_credential_for_user.assert_not_called()
 
@@ -71,4 +83,4 @@ class TestVerification(unittest.TestCase):
 
     def test_unknown_challenge_type(self) -> None:
         with self.assertRaises(VerificationError):
-            Challenge.for_session(bytes(32), "session", cast(Any, "other"))
+            Challenge.for_session(bytes(32), session_id="session", purpose=cast(Any, "other"))

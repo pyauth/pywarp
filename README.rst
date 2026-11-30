@@ -22,8 +22,7 @@ WebAuthn/U2F adds protection against phishing attacks.
 PyWARP implements the *Relying Party* component of WebAuthn. A Relying Party is a server-side application that instructs
 the browser (user agent) to use WebAuthn APIs to authenticate its users.
 
-To see an example of PyWARP in action, check the ``examples`` directory. Two demos are included: an
-`AWS Chalice <https://github.com/aws/chalice>`_ app and a `Flask <https://github.com/pallets/flask>`_ app.
+The repository's ``examples`` directory contains deployable WebAuthn applications.
 
 In addition to reading the `WebAuthn standard <https://www.w3.org/TR/webauthn-3/>`_, we recommend that implementers read
 the `OWASP Authentication Cheat Sheet <https://www.owasp.org/index.php/Authentication_Cheat_Sheet>`_ and
@@ -110,6 +109,50 @@ If you created tables using the earlier integration draft, apply this migration 
 starting the updated application on SQLite or PostgreSQL::
 
     ALTER TABLE pywarp_challenge ADD COLUMN require_user_verification BOOLEAN NOT NULL DEFAULT FALSE;
+
+FastAPI
+-------
+
+Install ``pywarp[fastapi]`` to use the FastAPI router and SQLAlchemy storage backend.
+``WebAuthnRouter`` accepts a configured relying party and mounts four POST endpoints.
+Use application dependencies to identify the browser session and authorize the account
+for both enrollment requests. On successful sign-in, the router passes the verified
+assertion to the application's synchronous session callback.
+
+.. code-block:: python
+
+    from pywarp.fastapi import WebAuthnRouter
+
+    app.include_router(
+        WebAuthnRouter(rp, session_id=get_session_id, enrollment_email=require_account, on_sign_in=start_login),
+        prefix="/webauthn",
+    )
+
+* POST ``/webauthn/register/options`` to get creation options for the authorized account.
+  Send the browser's ``credential.toJSON()`` to ``/webauthn/register``.
+* POST ``{"email": "user@example.org"}`` to ``/webauthn/authenticate/options`` to get request options.
+  Send ``credential.toJSON()`` to ``/webauthn/authenticate``. The sign-in callback receives the account
+  bound to the completed ceremony.
+
+The ``examples/fastapi`` app includes the browser page, a signed session cookie, and
+a persistent SQLite credential store. From a checkout, install the example and configure a
+single enrollment account. Set the enrollment token and session secret to separate random values.
+Provide a trusted TLS certificate and key for the host in ``PYWARP_ORIGIN``.
+
+.. code-block:: sh
+
+    python -m pip install ".[fastapi]" -r examples/fastapi/requirements.txt
+    export PYWARP_ORIGIN=https://localhost:8443
+    export PYWARP_EMAIL=user@example.org
+    export PYWARP_ENROLLMENT_TOKEN="$(openssl rand -hex 32)"
+    export PYWARP_SESSION_SECRET="$(openssl rand -hex 32)"
+    uvicorn --app-dir examples/fastapi app:create_app --factory --port 8443 \
+        --ssl-certfile cert.pem --ssl-keyfile key.pem
+
+Open ``PYWARP_ORIGIN`` and enter the configured enrollment token to register a passkey.
+Use the account email to sign in. For PostgreSQL, set ``DATABASE_URL`` to its SQLAlchemy
+connection URL and install the corresponding driver. When terminating TLS at a reverse proxy, configure
+the public HTTPS origin and run Uvicorn behind the proxy.
 
 Example: Chalice app
 --------------------

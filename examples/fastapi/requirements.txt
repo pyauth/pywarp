@@ -1,0 +1,3 @@
+# Install alongside the repository's .[fastapi] extra.
+itsdangerous
+uvicorn

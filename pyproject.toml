@@ -37,10 +37,14 @@ Documentation = "https://pyauth.github.io/pywarp/"
 
 [project.optional-dependencies]
 dynamodb = ["pynamodb >= 6.1.0, < 7"]
+fastapi = ["fastapi >= 0.100", "pydantic >= 2", "sqlalchemy >= 2"]
 tests = [
     "build",
     "coverage",
     "mypy",
+    "httpx",
+    "itsdangerous",
+    "pywarp[fastapi]",
     "pywarp[dynamodb]",
     "ruff",
     "wheel",

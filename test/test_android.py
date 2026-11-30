@@ -3,16 +3,43 @@ import json
 import unittest
 from dataclasses import replace
 from pathlib import Path
+from unittest.mock import Mock, call
 
 import cbor2
+from attestation_fixtures import registration_fixture
 from cryptography import x509
 from cryptography.hazmat import asn1
 
-from pywarp.android import _KEY_DESCRIPTION, _AuthorizationList, _KeyDescription, _RootOfTrust, _validate_description
-from pywarp.exceptions import VerificationError
+from pywarp.android import (
+    _KEY_DESCRIPTION,
+    _AuthorizationList,
+    _KeyDescription,
+    _RootOfTrust,
+    _validate_description,
+    verify_android_key,
+)
+from pywarp.attestation import certificate_path
+from pywarp.exceptions import CertificateTrustError, VerificationError
 
 
 class TestAndroidAuthorizations(unittest.TestCase):
+    def test_checks_certificate_status_for_leaf_and_root(self) -> None:
+        statement, auth_data, client_hash, trust = registration_fixture("16.14")
+        leaf = certificate_path(statement)[0]
+        root = trust.roots[0]
+        check = Mock(return_value=True)
+        policy = replace(trust, check_intermediate_status=check)
+        credential = verify_android_key(statement, auth_data=auth_data, client_data_hash=client_hash, trust=policy)
+        self.assertIs(credential, auth_data.credential)
+        self.assertEqual(check.call_args_list, [call(leaf, issuer=root), call(root, issuer=root)])
+
+        with self.assertRaises(CertificateTrustError):
+            verify_android_key(statement, auth_data=auth_data, client_data_hash=client_hash, trust=trust)
+        for revoked in (leaf, root):
+            with self.subTest(revoked=revoked.subject), self.assertRaises(CertificateTrustError):
+                policy = replace(trust, check_intermediate_status=lambda cert, *, issuer: cert != revoked)
+                verify_android_key(statement, auth_data=auth_data, client_data_hash=client_hash, trust=policy)
+
     def test_key_description_constraints(self) -> None:
         fixtures = json.loads((Path(__file__).parent / "fixtures" / "webauthn-3.json").read_text(encoding="utf-8"))
         registration = next(v["registration"] for v in fixtures["vectors"] if v["name"] == "16.14")

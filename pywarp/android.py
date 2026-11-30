@@ -133,6 +133,11 @@ def verify_android_key(
         leaf, algorithm=algorithm, signature=signature, signed_data=auth_data.raw_auth_data + client_data_hash
     )
     verified_chain = trust.verify(chain)
+    # verify() checked the intermediates. Android requires a status check for every certificate.
+    if len(verified_chain) > 1:
+        trust._require_good_status(leaf, issuer=verified_chain[1])
+    root = verified_chain[-1]
+    trust._require_good_status(root, issuer=root)
     # Only the first key description issued by the trusted attestation hierarchy is authoritative.
     for issuer in verified_chain[1:]:
         try:

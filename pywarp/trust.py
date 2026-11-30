@@ -43,13 +43,18 @@ class CertificateTrust:
     """Trusted roots and optional intermediate certificates from application configuration.
 
     Certificates supplied by the peer can help to build the path. Only configured roots
-    can anchor it. For a path containing an intermediate, check_intermediate_status must
-    confirm current good status for that certificate against its issuer (e.g. by CRL or OCSP).
+    can anchor it. check_intermediate_status confirms the current status of every
+    intermediate. Android key attestation also uses it for the credential certificate
+    and trust anchor. The anchor is passed as its own issuer.
     """
 
     roots: tuple[x509.Certificate, ...]
     intermediates: tuple[x509.Certificate, ...] = ()
     check_intermediate_status: CertificateStatusCheck | None = None
+
+    def _require_good_status(self, certificate: x509.Certificate, *, issuer: x509.Certificate) -> None:
+        if self.check_intermediate_status is None or not self.check_intermediate_status(certificate, issuer=issuer):
+            raise CertificateTrustError("Certificate status is unavailable or invalid")
 
     def verify(self, certificates: list[x509.Certificate]) -> list[x509.Certificate]:
         if not self.roots or not certificates:
@@ -73,8 +78,5 @@ class CertificateTrust:
         if key_usage is not None and not key_usage.digital_signature:
             raise CertificateTrustError("The certificate does not permit digital signatures")
         for intermediate, issuer in zip(chain[1:-1], chain[2:]):
-            if self.check_intermediate_status is None or not self.check_intermediate_status(
-                intermediate, issuer=issuer
-            ):
-                raise CertificateTrustError("Intermediate certificate status is unavailable or invalid")
+            self._require_good_status(intermediate, issuer=issuer)
         return chain

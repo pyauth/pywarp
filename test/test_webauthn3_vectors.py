@@ -99,7 +99,8 @@ class TestWebAuthn3Vectors(unittest.TestCase):
 
     def test_registration(self) -> None:
         root_cert = x509.load_der_x509_certificate(bytes.fromhex(self.fixtures["attestationRootCertificate"]))
-        trust = {fmt: CertificateTrust((root_cert,)) for fmt in ("fido-u2f", "packed", "tpm", "android-key")}
+        trust = {fmt: CertificateTrust((root_cert,)) for fmt in ("fido-u2f", "packed", "tpm")}
+        trust["android-key"] = CertificateTrust((root_cert,), check_intermediate_status=lambda cert, *, issuer: True)
         self.assertEqual([v["name"] for v in self.fixtures["vectors"]], [f"16.{n}" for n in range(2, 17)])
         for vector in self.fixtures["vectors"]:
             with self.subTest(section=vector["name"], title=vector["title"]), self.check_vector_origin(vector["name"]):

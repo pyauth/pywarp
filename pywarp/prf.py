@@ -3,7 +3,7 @@
 from collections.abc import Collection, Mapping
 from dataclasses import dataclass, field
 
-from .exceptions import VerificationError
+from .exceptions import ExtensionVerificationError
 from .util import b64url_decode, b64url_encode
 
 
@@ -46,10 +46,10 @@ def _result_bytes(value: object) -> bytes:
         try:
             decoded = b64url_decode(value)
         except ValueError as exc:
-            raise VerificationError("Invalid PRF result encoding") from exc
+            raise ExtensionVerificationError("Invalid PRF result encoding") from exc
         if len(decoded) == 32 and b64url_encode(decoded) == value:
             return decoded
-    raise VerificationError("A PRF result must encode 32 bytes as base64url")
+    raise ExtensionVerificationError("A PRF result must encode 32 bytes as base64url")
 
 
 @dataclass(frozen=True)
@@ -66,17 +66,17 @@ class PRFOutputs:
             return None
         output = extensions["prf"]
         if not isinstance(output, dict):
-            raise VerificationError("Invalid PRF extension result")
+            raise ExtensionVerificationError("Invalid PRF extension result")
         enabled = output.get("enabled")
         if registration and not isinstance(enabled, bool):
-            raise VerificationError("A registration PRF result must report enabled")
+            raise ExtensionVerificationError("A registration PRF result must report enabled")
         if not registration and "enabled" in output:
-            raise VerificationError("An authentication PRF result cannot report enabled")
+            raise ExtensionVerificationError("An authentication PRF result cannot report enabled")
         results = None
         if "results" in output:
             values = output["results"]
             if not isinstance(values, dict) or enabled is False:
-                raise VerificationError("Invalid PRF evaluation results")
+                raise ExtensionVerificationError("Invalid PRF evaluation results")
             results = PRFValues(
                 _result_bytes(values.get("first")),
                 second=_result_bytes(values["second"]) if "second" in values else None,

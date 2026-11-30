@@ -1,8 +1,8 @@
 import unittest
 
 from attestation_fixtures import registration_fixture
-from cryptography.exceptions import InvalidSignature
 
+from pywarp import SignatureVerificationError
 from pywarp.attestation import verify_packed
 from pywarp.exceptions import VerificationError
 
@@ -16,14 +16,14 @@ class TestPackedAttestation(unittest.TestCase):
             verify_packed(
                 statement | {"alg": -35}, auth_data=auth, client_data_hash=digest, allow_self=True, trust=trust
             )
-        with self.assertRaises(InvalidSignature):
+        with self.assertRaises(SignatureVerificationError):
             verify_packed(statement, auth_data=auth, client_data_hash=bytes(32), allow_self=True, trust=trust)
 
     def test_packed_certificate_profile_signature_and_trust(self) -> None:
         statement, auth, digest, trust = registration_fixture("16.7")
         with self.assertRaisesRegex(VerificationError, "untrusted"):
             verify_packed(statement, auth_data=auth, client_data_hash=digest, allow_self=True, trust=None)
-        with self.assertRaises(InvalidSignature):
+        with self.assertRaises(SignatureVerificationError):
             verify_packed(statement, auth_data=auth, client_data_hash=bytes(32), allow_self=False, trust=trust)
         tpm_statement, _, _, _ = registration_fixture("16.13")
         with self.assertRaisesRegex(VerificationError, "subject"):

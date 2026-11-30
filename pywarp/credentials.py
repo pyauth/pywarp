@@ -1,6 +1,7 @@
 from io import BytesIO
 
 import cbor2
+from cryptography.exceptions import UnsupportedAlgorithm
 from cryptography.hazmat.primitives import hashes
 from cryptography.hazmat.primitives.asymmetric import ec, ed448, ed25519, padding, rsa
 
@@ -14,13 +15,13 @@ from .cose import (
     RSAParams,
     SignatureAlgorithms,
 )
-from .exceptions import VerificationError
+from .exceptions import CredentialError, _signature_errors
 
 
 def _key_bytes(parameters: dict[int, object], *, label: int) -> bytes:
     value = parameters.get(label)
     if not isinstance(value, bytes) or not value:
-        raise VerificationError("Invalid byte string in COSE public key")
+        raise CredentialError("Invalid byte string in COSE public key")
     return value
 
 
@@ -31,14 +32,14 @@ class CredentialPublicKey:
         try:
             cose_key = cbor2.load(stream, allow_duplicate_keys=False, allow_indefinite=False)
         except cbor2.CBORDecodeError as exc:
-            raise VerificationError("Invalid CBOR credential public key") from exc
+            raise CredentialError("Invalid CBOR credential public key") from exc
         self.cbor_cose_key = bytes(stream.getbuffer()[start : stream.tell()])
         if not isinstance(cose_key, dict) or any(type(label) is not int for label in cose_key):
-            raise VerificationError("Expected an integer-labelled COSE public key")
+            raise CredentialError("Expected an integer-labelled COSE public key")
         key_type = cose_key.get(Params.KTY)
         algorithm = cose_key.get(Params.ALG)
         if type(key_type) is not int or type(algorithm) is not int:
-            raise VerificationError("Invalid COSE key type or algorithm")
+            raise CredentialError("Invalid COSE key type or algorithm")
         self.key_type: int = key_type
         self.algorithm: int = algorithm
         self.cryptography_key: (
@@ -47,45 +48,45 @@ class CredentialPublicKey:
         if self.key_type in (KeyTypes.EC2, KeyTypes.OKP):
             crv = cose_key.get(EC2Params.Curve)
             if type(crv) is not int or crv != AlgorithmCurveIds.get(algorithm):
-                raise VerificationError("COSE curve does not match the credential algorithm")
+                raise CredentialError("COSE curve does not match the credential algorithm")
             self.ec_id: int = crv
             self.x = _key_bytes(cose_key, label=EC2Params.X)
         if self.key_type == KeyTypes.EC2:
             if cose_key.keys() != {1, 3, -1, -2, -3} or self.ec_id not in EllipticCurves:
-                raise VerificationError("Invalid EC2 public key parameters")
+                raise CredentialError("Invalid EC2 public key parameters")
             self.y = _key_bytes(cose_key, label=EC2Params.Y)
             curve = EllipticCurves[self.ec_id]()
             size = (curve.key_size + 7) // 8
             if len(self.x) != size or len(self.y) != size:
-                raise VerificationError("Invalid EC2 public key coordinates")
+                raise CredentialError("Invalid EC2 public key coordinates")
             try:
                 self.cryptography_key = ec.EllipticCurvePublicKey.from_encoded_point(curve, b"\x04" + self.x + self.y)
-            except ValueError as exc:
-                raise VerificationError("Invalid EC2 public key point") from exc
+            except (ValueError, UnsupportedAlgorithm) as exc:
+                raise CredentialError("Invalid EC2 public key point") from exc
         elif self.key_type == KeyTypes.RSA:
             if cose_key.keys() != {1, 3, -1, -2} or self.algorithm != Algorithms.RS256:
-                raise VerificationError("Invalid RSA public key parameters")
+                raise CredentialError("Invalid RSA public key parameters")
             self.n = _key_bytes(cose_key, label=RSAParams.N)
             self.e = _key_bytes(cose_key, label=RSAParams.E)
             modulus = int.from_bytes(self.n, "big")
             if modulus.bit_length() < 2048:
-                raise VerificationError("An RS256 credential requires an RSA modulus of at least 2048 bits")
+                raise CredentialError("An RS256 credential requires an RSA modulus of at least 2048 bits")
             try:
                 self.cryptography_key = rsa.RSAPublicNumbers(int.from_bytes(self.e, "big"), modulus).public_key()
-            except ValueError as exc:
-                raise VerificationError("Invalid RSA public key") from exc
+            except (ValueError, UnsupportedAlgorithm) as exc:
+                raise CredentialError("Invalid RSA public key") from exc
         elif self.key_type == KeyTypes.OKP:
             if cose_key.keys() != {1, 3, -1, -2} or self.algorithm not in (Algorithms.EdDSA, Algorithms.Ed448):
-                raise VerificationError("Invalid OKP public key parameters")
+                raise CredentialError("Invalid OKP public key parameters")
             try:
                 if self.algorithm == Algorithms.EdDSA:
                     self.cryptography_key = ed25519.Ed25519PublicKey.from_public_bytes(self.x)
                 else:
                     self.cryptography_key = ed448.Ed448PublicKey.from_public_bytes(self.x)
-            except ValueError as exc:
-                raise VerificationError("Invalid Edwards public key") from exc
+            except (ValueError, UnsupportedAlgorithm) as exc:
+                raise CredentialError("Invalid Edwards public key") from exc
         else:
-            raise VerificationError("Unsupported COSE key type")
+            raise CredentialError("Unsupported COSE key type")
 
     def __bytes__(self) -> bytes:
         return self.cbor_cose_key
@@ -100,6 +101,7 @@ class Credential:
         self.id = credential_id
         self.public_key = CredentialPublicKey(credential_public_key)
 
+    @_signature_errors()
     def verify(self, signature: bytes, *, signed_data: bytes) -> None:
         key = self.public_key.cryptography_key
         if isinstance(key, ec.EllipticCurvePublicKey):

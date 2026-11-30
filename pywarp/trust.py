@@ -1,11 +1,37 @@
+from collections.abc import Iterator
+from contextlib import contextmanager
 from dataclasses import dataclass
 from typing import Protocol
 
 from cryptography import x509
+from cryptography.exceptions import UnsupportedAlgorithm
 from cryptography.x509.verification import ExtensionPolicy, PolicyBuilder, Store
 from cryptography.x509.verification import VerificationError as CertificateVerificationError
 
-from .exceptions import VerificationError
+from .exceptions import CertificateTrustError
+
+
+@contextmanager
+def _certificate_errors() -> Iterator[None]:
+    try:
+        yield
+    except (
+        CertificateVerificationError,
+        ValueError,
+        UnsupportedAlgorithm,
+        x509.InvalidVersion,
+        x509.DuplicateExtension,
+        x509.UnsupportedGeneralNameType,
+    ) as exc:
+        raise CertificateTrustError("Invalid certificate or untrusted certificate chain") from exc
+
+
+def _load_certificate(data: bytes) -> x509.Certificate:
+    with _certificate_errors():
+        certificate = x509.load_der_x509_certificate(data)
+        # cryptography decodes these fields lazily. Validate them at the input boundary.
+        _ = certificate.version, certificate.subject, certificate.extensions, certificate.public_key()
+    return certificate
 
 
 class CertificateStatusCheck(Protocol):
@@ -27,7 +53,7 @@ class CertificateTrust:
 
     def verify(self, certificates: list[x509.Certificate]) -> list[x509.Certificate]:
         if not self.roots or not certificates:
-            raise VerificationError("A certificate chain and configured trust anchor are required")
+            raise CertificateTrustError("A certificate chain and configured trust anchor are required")
         verifier = (
             PolicyBuilder()
             .store(Store(list(self.roots)))
@@ -38,20 +64,17 @@ class CertificateTrust:
             )
             .build_client_verifier()
         )
-        try:
+        with _certificate_errors():
             chain = verifier.verify(certificates[0], [*certificates[1:], *self.intermediates]).chain
-        except CertificateVerificationError as exc:
-            raise VerificationError("Untrusted certificate chain") from exc
-        try:
-            key_usage = certificates[0].extensions.get_extension_for_class(x509.KeyUsage).value
-        except x509.ExtensionNotFound:
-            pass
-        else:
-            if not key_usage.digital_signature:
-                raise VerificationError("The certificate does not permit digital signatures")
+            try:
+                key_usage = certificates[0].extensions.get_extension_for_class(x509.KeyUsage).value
+            except x509.ExtensionNotFound:
+                key_usage = None
+        if key_usage is not None and not key_usage.digital_signature:
+            raise CertificateTrustError("The certificate does not permit digital signatures")
         for intermediate, issuer in zip(chain[1:-1], chain[2:]):
             if self.check_intermediate_status is None or not self.check_intermediate_status(
                 intermediate, issuer=issuer
             ):
-                raise VerificationError("Intermediate certificate status is unavailable or invalid")
+                raise CertificateTrustError("Intermediate certificate status is unavailable or invalid")
         return chain

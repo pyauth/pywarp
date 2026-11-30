@@ -4,6 +4,7 @@ import re
 import secrets
 from collections.abc import Collection, Mapping
 from datetime import datetime, timedelta, timezone
+from io import BytesIO
 from typing import Literal, TypedDict
 from urllib.parse import urlsplit
 
@@ -14,7 +15,7 @@ from .attestation import FIDOU2FAttestationStatement, verify_packed
 from .authenticators import AuthenticatorData
 from .backends import Challenge, ChallengeAccount, CredentialStorageBackend
 from .cose import Algorithms
-from .exceptions import VerificationError
+from .exceptions import AttestationError, AuthenticatorDataError, ChallengeError, ClientDataError, CredentialError
 from .prf import PRFInputs
 from .tpm import verify_tpm_attestation
 from .trust import CertificateTrust
@@ -46,27 +47,46 @@ def _invalid_json_constant(value: str) -> None:
 def _client_data(raw: bytes, *, expected_type: str) -> dict[str, object]:
     try:
         data = json.loads(raw.decode("utf-8-sig", errors="replace"), parse_constant=_invalid_json_constant)
-    except ValueError as exc:
-        raise VerificationError("Invalid client data JSON") from exc
+    except (ValueError, RecursionError) as exc:
+        raise ClientDataError("Invalid client data JSON") from exc
     if not isinstance(data, dict) or data.get("type") != expected_type:
-        raise VerificationError(f"Expected a {expected_type} response")
+        raise ClientDataError(f"Expected a {expected_type} response")
     return data
 
 
 def _decode_challenge(challenge: object) -> bytes:
     if not isinstance(challenge, str):
-        raise VerificationError("Missing or invalid ceremony challenge")
+        raise ChallengeError("Missing or invalid ceremony challenge")
     try:
         value = b64url_decode(challenge)
     except ValueError as exc:
-        raise VerificationError("Invalid challenge encoding") from exc
+        raise ChallengeError("Invalid challenge encoding") from exc
     if b64url_encode(value) != challenge:
-        raise VerificationError("Invalid challenge encoding")
+        raise ChallengeError("Invalid challenge encoding")
     return value
 
 
 def _credential_descriptors(credential_ids: list[bytes]) -> list[dict[str, str]]:
     return [{"type": "public-key", "id": b64url_encode(credential_id)} for credential_id in credential_ids]
+
+
+def _decode_attestation(data: bytes) -> tuple[str, bytes, dict[str, object]]:
+    stream = BytesIO(data)
+    try:
+        obj = cbor2.load(stream, allow_duplicate_keys=False, allow_indefinite=False)
+    except cbor2.CBORDecodeError as exc:
+        raise AttestationError("Invalid CBOR attestation object") from exc
+    if stream.read(1) or not isinstance(obj, dict):
+        raise AttestationError("Expected one CBOR map for the attestation object")
+    try:
+        fmt, auth_data, statement = obj["fmt"], obj["authData"], obj["attStmt"]
+    except KeyError as exc:
+        raise AttestationError("Missing required attestation object member") from exc
+    if not isinstance(fmt, str) or not isinstance(auth_data, bytes) or not isinstance(statement, dict):
+        raise AttestationError("Invalid attestation object member type")
+    if not all(isinstance(key, str) for key in statement):
+        raise AttestationError("Invalid attestation statement key")
+    return fmt, auth_data, statement
 
 
 def _ascii_hostname(hostname: str) -> str:
@@ -124,11 +144,11 @@ class RelyingPartyManager:
     def _verify_rp_binding(self, client_data: dict[str, object], *, auth_data: AuthenticatorData) -> None:
         origin = client_data.get("origin")
         if not isinstance(origin, str) or origin not in self._expected_origins:
-            raise VerificationError("Unexpected WebAuthn origin")
+            raise ClientDataError("Unexpected WebAuthn origin")
         if client_data.get("crossOrigin", False) is not False:
-            raise VerificationError("Unsupported WebAuthn origin")
+            raise ClientDataError("Unsupported WebAuthn origin")
         if auth_data.rp_id_hash != hashlib.sha256(self.rp_id.encode("ascii")).digest():
-            raise VerificationError("Unexpected authenticator RP ID hash")
+            raise AuthenticatorDataError("Unexpected authenticator RP ID hash")
 
     def _require_storage_backend(self) -> CredentialStorageBackend:
         if self.storage_backend is None:
@@ -151,7 +171,7 @@ class RelyingPartyManager:
         backend = self._require_storage_backend()
         user_handle = backend.get_user_handle(email)
         if not isinstance(user_handle, bytes) or not 1 <= len(user_handle) <= 64 or user_handle == email.encode():
-            raise VerificationError("Enrollment requires an opaque user handle of 1 to 64 bytes")
+            raise CredentialError("Enrollment requires an opaque user handle of 1 to 64 bytes")
 
         options: dict[str, object] = {
             "challenge": b64url_encode(challenge.value),
@@ -187,7 +207,7 @@ class RelyingPartyManager:
         backend = self._require_storage_backend()
         credential_ids = backend.get_credential_ids_for_user(email)
         if not credential_ids or not all(credential_ids):
-            raise VerificationError("No usable credentials for this account")
+            raise CredentialError("No usable credentials for this account")
         challenge = Challenge.for_session(
             secrets.token_bytes(self.challenge_size), session_id=session_id, purpose="authentication"
         )
@@ -215,9 +235,8 @@ class RelyingPartyManager:
         self, client_data_json: bytes, *, attestation_object: bytes, email: str, session_id: str
     ) -> dict[str, bool]:
         """Register the credential for the email supplied when issuing the registration options."""
-        authenticator_attestation_response = cbor2.loads(attestation_object)
         if not re.match(r"[^@]+@[^@]+\.[^@]+", email):
-            raise VerificationError("Invalid email address")
+            raise CredentialError("Invalid email address")
         client_data_hash = hashlib.sha256(client_data_json).digest()
         client_data = _client_data(client_data_json, expected_type="webauthn.create")
         backend = self._require_storage_backend()
@@ -226,25 +245,25 @@ class RelyingPartyManager:
         )
         account = backend.get_challenge_account(challenge)
         if account.email != email:
-            raise VerificationError("Challenge belongs to another account")
+            raise CredentialError("Challenge belongs to another account")
         if account.user_handle != backend.get_user_handle(account.email):
-            raise VerificationError("The account user handle has changed")
-        authenticator_data = AuthenticatorData(authenticator_attestation_response["authData"])
+            raise CredentialError("The account user handle has changed")
+        fmt, auth_data, statement = _decode_attestation(attestation_object)
+        authenticator_data = AuthenticatorData(auth_data)
         self._verify_rp_binding(client_data, auth_data=authenticator_data)
         if not authenticator_data.user_present:
-            raise VerificationError("Registration requires user presence")
+            raise AuthenticatorDataError("Registration requires user presence")
         # If user verification is required for this registration,
         # verify that the User Verified bit of the flags in authData is set.
-        fmt = authenticator_attestation_response.get("fmt")
         if fmt == "none":
             if not self._allow_none_attestation:
-                raise VerificationError("None attestation is disabled")
-            if authenticator_attestation_response["attStmt"] != {} or authenticator_data.credential is None:
-                raise VerificationError("Invalid none attestation")
+                raise AttestationError("None attestation is disabled")
+            if statement or authenticator_data.credential is None:
+                raise AttestationError("Invalid none attestation")
             credential = authenticator_data.credential
         elif fmt == "packed":
             credential = verify_packed(
-                authenticator_attestation_response["attStmt"],
+                statement,
                 auth_data=authenticator_data,
                 client_data_hash=client_data_hash,
                 allow_self=self._allow_self_attestation,
@@ -253,8 +272,8 @@ class RelyingPartyManager:
         elif fmt == "fido-u2f":
             trust = self._attestation_trust.get("fido-u2f")
             if trust is None:
-                raise VerificationError("Configure trusted attestation certificates for fido-u2f")
-            att_stmt = FIDOU2FAttestationStatement(authenticator_attestation_response["attStmt"], trust=trust)
+                raise AttestationError("Configure trusted attestation certificates for fido-u2f")
+            att_stmt = FIDOU2FAttestationStatement(statement, trust=trust)
             attestation = att_stmt.validate(
                 authenticator_data, rp_id_hash=authenticator_data.rp_id_hash, client_data_hash=client_data_hash
             )
@@ -262,25 +281,21 @@ class RelyingPartyManager:
         elif fmt == "tpm":
             trust = self._attestation_trust.get("tpm")
             if trust is None or authenticator_data.credential is None:
-                raise VerificationError("Configure trusted certificates for TPM attestation")
-            chain = verify_tpm_attestation(
-                authenticator_attestation_response["attStmt"],
-                auth_data=authenticator_data,
-                client_data_hash=client_data_hash,
-            )
+                raise AttestationError("Configure trusted certificates for TPM attestation")
+            chain = verify_tpm_attestation(statement, auth_data=authenticator_data, client_data_hash=client_data_hash)
             trust.verify(chain)
             credential = authenticator_data.credential
         elif fmt == "android-key":
             credential = verify_android_key(
-                authenticator_attestation_response["attStmt"],
+                statement,
                 auth_data=authenticator_data,
                 client_data_hash=client_data_hash,
                 trust=self._attestation_trust.get("android-key"),
             )
         else:
-            raise VerificationError("Unsupported attestation format")
+            raise AttestationError("Unsupported attestation format")
         if credential.public_key.algorithm not in _CREDENTIAL_ALGORITHMS:
-            raise VerificationError("Credential algorithm was not offered for this registration")
+            raise CredentialError("Credential algorithm was not offered for this registration")
         backend.consume_challenge(challenge, email=account.email)
         backend.add_credential_for_user(
             email=account.email, credential=credential, sign_count=authenticator_data.signature_counter
@@ -308,20 +323,20 @@ class RelyingPartyManager:
         )
         account = backend.get_challenge_account(challenge)
         if email is not None and email != account.email:
-            raise VerificationError("Challenge belongs to another account")
+            raise CredentialError("Challenge belongs to another account")
         if not raw_id or raw_id not in account.credential_ids:
-            raise VerificationError("Credential ID does not match the issued challenge")
+            raise ChallengeError("Credential ID does not match the issued challenge")
         if account.user_handle is None or account.user_handle != backend.get_user_handle(account.email):
-            raise VerificationError("The account user handle has changed")
+            raise CredentialError("The account user handle has changed")
         if user_handle is not None and user_handle != account.user_handle:
-            raise VerificationError("User handle does not match the challenge account")
+            raise CredentialError("User handle does not match the challenge account")
         auth_data = AuthenticatorData(authenticator_data)
         self._verify_rp_binding(client_data, auth_data=auth_data)
         if not auth_data.user_present:
-            raise VerificationError("Authentication requires user presence")
+            raise AuthenticatorDataError("Authentication requires user presence")
         credential = backend.get_credential_for_user(account.email, credential_id=raw_id)
         if credential.id != raw_id:
-            raise VerificationError("Credential ID does not match the stored credential")
+            raise CredentialError("Credential ID does not match the stored credential")
         credential.verify(signature, signed_data=auth_data.raw_auth_data + client_data_hash)
         backend.complete_assertion(
             challenge, email=account.email, credential=credential, sign_count=auth_data.signature_counter

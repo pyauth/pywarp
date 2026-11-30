@@ -156,7 +156,7 @@ class TestWebAuthn3Vectors(unittest.TestCase):
                 rp = RelyingPartyManager("W3C", self.fixtures["rpId"], backend)
                 if not per_key:
                     registration = rp.get_registration_options(self.email, session_id=self.session, prf=prf)
-                    self.assertEqual(registration["extensions"], {"loc": True, "prf": prf.as_json()})
+                    self.assertEqual(registration["extensions"], {"prf": prf.as_json()})
                     self.assertEqual(
                         PRFOutputs.from_client_extensions({"prf": {"enabled": True}}, registration=True),
                         PRFOutputs(enabled=True),

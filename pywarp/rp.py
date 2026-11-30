@@ -158,8 +158,9 @@ class RelyingPartyManager:
             "timeout": int(self.challenge_lifetime.total_seconds() * 1000),
             "excludeCredentials": _credential_descriptors(backend.get_credential_ids_for_user(email)),
             "attestation": "direct",
-            "extensions": {"loc": True} if prf is None else {"loc": True, "prf": prf.as_json()},
         }
+        if prf is not None:
+            options["extensions"] = {"prf": prf.as_json()}
 
         backend.save_challenge(
             challenge,

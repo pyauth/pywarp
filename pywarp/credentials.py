@@ -67,10 +67,11 @@ class CredentialPublicKey:
                 raise VerificationError("Invalid RSA public key parameters")
             self.n = _key_bytes(cose_key, RSAParams.N)
             self.e = _key_bytes(cose_key, RSAParams.E)
+            modulus = int.from_bytes(self.n, "big")
+            if modulus.bit_length() < 2048:
+                raise VerificationError("An RS256 credential requires an RSA modulus of at least 2048 bits")
             try:
-                self.cryptography_key = rsa.RSAPublicNumbers(
-                    int.from_bytes(self.e, "big"), int.from_bytes(self.n, "big")
-                ).public_key()
+                self.cryptography_key = rsa.RSAPublicNumbers(int.from_bytes(self.e, "big"), modulus).public_key()
             except ValueError as exc:
                 raise VerificationError("Invalid RSA public key") from exc
         elif self.key_type == KeyTypes.OKP:

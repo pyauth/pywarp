@@ -28,6 +28,15 @@ class TestCredentialAlgorithms(unittest.TestCase):
         with self.assertRaises(InvalidSignature):
             credential.verify(signature, b"other data")
 
+    def test_rs256_rejects_an_undersized_modulus(self) -> None:
+        key = rsa.generate_private_key(public_exponent=65537, key_size=1024)
+        numbers = key.public_key().public_numbers()
+        for width in (128, 256):
+            with self.subTest(encoded_bytes=width):
+                encoded = cbor2.dumps({1: 3, 3: -257, -1: numbers.n.to_bytes(width, "big"), -2: b"\x01\x00\x01"})
+                with self.assertRaisesRegex(VerificationError, "2048 bits"):
+                    Credential(b"id", credential_public_key=encoded)
+
     def test_edwards_signatures(self) -> None:
         data = b"assertion data"
         for algorithm, curve, key in (

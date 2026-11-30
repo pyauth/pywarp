@@ -1,7 +1,7 @@
 """Relying-party inputs and JSON results for the WebAuthn prf client extension."""
 
 from collections.abc import Collection, Mapping
-from dataclasses import dataclass, field
+from dataclasses import KW_ONLY, dataclass, field
 
 from .exceptions import VerificationError
 from .util import b64url_decode, b64url_encode
@@ -10,6 +10,7 @@ from .util import b64url_decode, b64url_encode
 @dataclass(frozen=True)
 class PRFValues:
     first: bytes
+    _: KW_ONLY
     second: bytes | None = None
 
     def as_json(self) -> dict[str, str]:
@@ -24,6 +25,7 @@ class PRFInputs:
     """Request support with PRFInputs(), or supply default and per-credential inputs."""
 
     eval: PRFValues | None = None
+    _: KW_ONLY
     eval_by_credential: Mapping[bytes, PRFValues] | None = None
 
     def as_json(self, *, allowed_ids: Collection[bytes] | None = None) -> dict[str, object]:
@@ -57,6 +59,7 @@ class PRFOutputs:
     """Optional, unsigned client output. Keep encryption key material with its intended consumer."""
 
     enabled: bool | None = None
+    _: KW_ONLY
     results: PRFValues | None = field(default=None, repr=False)
 
     @classmethod
@@ -78,6 +81,7 @@ class PRFOutputs:
             if not isinstance(values, dict) or enabled is False:
                 raise VerificationError("Invalid PRF evaluation results")
             results = PRFValues(
-                _result_bytes(values.get("first")), _result_bytes(values["second"]) if "second" in values else None
+                _result_bytes(values.get("first")),
+                second=_result_bytes(values["second"]) if "second" in values else None,
             )
-        return cls(enabled, results)
+        return cls(enabled, results=results)

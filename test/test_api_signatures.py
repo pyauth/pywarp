@@ -1,0 +1,36 @@
+import inspect
+import unittest
+from collections.abc import Callable
+from importlib import import_module
+from pkgutil import walk_packages
+
+import pywarp
+
+
+class TestAPISignatures(unittest.TestCase):
+    def check_signature(self, function: Callable[..., object], *, has_receiver: bool) -> None:
+        with self.subTest(function=function.__qualname__):
+            parameters = list(inspect.signature(function).parameters.values())[int(has_receiver) :]
+            for parameter in parameters[1:]:
+                self.assertIn(parameter.kind, (parameter.KEYWORD_ONLY, parameter.VAR_KEYWORD), parameter.name)
+            self.assertFalse(any(parameter.kind == parameter.VAR_POSITIONAL for parameter in parameters))
+
+    def test_only_first_argument_can_be_positional(self) -> None:
+        submodules = (import_module(entry.name) for entry in walk_packages(pywarp.__path__, prefix="pywarp."))
+        for module in (pywarp, *submodules):
+            for name, member in vars(module).items():
+                if name.startswith("_") or not (inspect.isfunction(member) or inspect.isclass(member)):
+                    continue
+                if member.__module__ != module.__name__:
+                    continue
+                if inspect.isfunction(member):
+                    self.check_signature(member, has_receiver=False)
+                    continue
+                for method_name, method in vars(member).items():
+                    if method_name.startswith("_") and method_name not in {"__init__", "__new__", "__call__"}:
+                        continue
+                    has_receiver = not isinstance(method, staticmethod)
+                    if isinstance(method, (classmethod, staticmethod)):
+                        method = method.__func__
+                    if inspect.isfunction(method) and method.__module__ == module.__name__:
+                        self.check_signature(method, has_receiver=has_receiver)

@@ -37,14 +37,14 @@ class MemoryBackend(CredentialStorageBackend):
                 self.user_handles[email] = token_bytes(32)
             return self.user_handles[email]
 
-    def get_credential_for_user(self, email: str, credential_id: bytes) -> Credential:
+    def get_credential_for_user(self, email: str, *, credential_id: bytes) -> Credential:
         with self.lock:
             try:
                 return self.credentials[email][credential_id]
             except KeyError:
                 raise VerificationError("Unknown credential for this account") from None
 
-    def add_credential_for_user(self, email: str, credential: Credential, *, sign_count: int) -> None:
+    def add_credential_for_user(self, email: str, *, credential: Credential, sign_count: int) -> None:
         if not credential.id:
             raise VerificationError("The credential must have an ID")
         with self.lock:
@@ -55,7 +55,7 @@ class MemoryBackend(CredentialStorageBackend):
             self.sign_counts[email, credential.id] = sign_count
 
     def replace_credential_for_user(
-        self, email: str, credential: Credential, *, expected_credential_id: bytes, sign_count: int
+        self, email: str, *, credential: Credential, expected_credential_id: bytes, sign_count: int
     ) -> None:
         if not credential.id:
             raise VerificationError("The credential must have an ID")
@@ -122,7 +122,7 @@ class TestPyWARP(unittest.TestCase):
     def test_options_for_an_account_without_credentials(self) -> None:
         backend = MemoryBackend()
         email = "user@example.com"
-        rp = RelyingPartyManager(__name__, "example.com", credential_storage_backend=backend)
+        rp = RelyingPartyManager(__name__, rp_id="example.com", credential_storage_backend=backend)
         with self.assertRaises(VerificationError):
             rp.get_authentication_options(email, session_id="session")
         self.assertFalse(backend.challenges)
@@ -134,9 +134,9 @@ class TestPyWARP(unittest.TestCase):
         credential, private_key = make_ec_credential(b"id")
         data = b"signed data"
         signature = private_key.sign(data, ec.ECDSA(hashes.SHA256()))
-        credential.verify(signature, data)
+        credential.verify(signature, signed_data=data)
         with self.assertRaises(InvalidSignature):
-            credential.verify(signature, b"other data")
+            credential.verify(signature, signed_data=b"other data")
 
 
 if __name__ == "__main__":

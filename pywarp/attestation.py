@@ -7,7 +7,7 @@ from cryptography.hazmat.primitives import hashes
 from cryptography.hazmat.primitives.asymmetric import ec, ed448, ed25519, padding, rsa
 
 from .authenticators import AuthenticatorData
-from .cose import Algorithms, KeyTypes
+from .cose import Algorithms, KeyTypes, MLDSAPublicKeyTypes
 from .credentials import Credential
 from .exceptions import AttestationError, _signature_errors
 from .trust import CertificateTrust, _load_certificate
@@ -49,6 +49,8 @@ def verify_certificate_signature(
     elif isinstance(key, ed25519.Ed25519PublicKey) and algorithm in (-8, -19):
         key.verify(signature, signed_data)
     elif isinstance(key, ed448.Ed448PublicKey) and algorithm == -53:
+        key.verify(signature, signed_data)
+    elif algorithm in MLDSAPublicKeyTypes and isinstance(key, MLDSAPublicKeyTypes[algorithm]):
         key.verify(signature, signed_data)
     else:
         raise AttestationError("Unsupported attestation algorithm for the certificate key")

@@ -34,9 +34,16 @@ class Challenge:
 
 @dataclass(frozen=True)
 class ChallengeAccount:
+    """Account and ceremony inputs to persist with a pending challenge.
+
+    For registration, store and return the ordered COSE identifiers in
+    ``offered_algorithms``. Older challenge records may omit this field.
+    """
+
     email: str
     credential_ids: frozenset[bytes] = frozenset()
     user_handle: bytes | None = None
+    offered_algorithms: tuple[int, ...] | None = None
 
 
 class CredentialStorageBackend:
@@ -122,6 +129,7 @@ class DynamoBackend(CredentialStorageBackend):
             email = pynamodb.attributes.UnicodeAttribute()
             credential_ids = pynamodb.attributes.BinarySetAttribute(legacy_encoding=False)
             user_handle = pynamodb.attributes.BinaryAttribute(null=True, legacy_encoding=False)
+            offered_algorithms = pynamodb.attributes.ListAttribute[int](null=True)
             expires_at = pynamodb.attributes.TTLAttribute()
 
         self.UserModel = UserModel
@@ -212,6 +220,7 @@ class DynamoBackend(CredentialStorageBackend):
             raise
 
     def save_challenge(self, challenge: Challenge, *, account: ChallengeAccount, expires_at: datetime) -> None:
+        offered = account.offered_algorithms
         self.ChallengeModel(
             challenge.value,
             session_binding=challenge.session_binding,
@@ -219,6 +228,7 @@ class DynamoBackend(CredentialStorageBackend):
             email=account.email,
             credential_ids=set(account.credential_ids),
             user_handle=account.user_handle,
+            offered_algorithms=[int(alg) for alg in offered] if offered is not None else None,
             expires_at=expires_at,
         ).save(condition=self.ChallengeModel.value.does_not_exist())
 
@@ -234,7 +244,10 @@ class DynamoBackend(CredentialStorageBackend):
         ):
             raise ChallengeError("Invalid or expired challenge")
         return ChallengeAccount(
-            record.email, credential_ids=frozenset(record.credential_ids or ()), user_handle=record.user_handle
+            record.email,
+            credential_ids=frozenset(record.credential_ids or ()),
+            user_handle=record.user_handle,
+            offered_algorithms=tuple(record.offered_algorithms) if record.offered_algorithms is not None else None,
         )
 
     def consume_challenge(self, challenge: Challenge, *, email: str) -> None:

@@ -73,6 +73,27 @@ See `examples/chalice/app.py <https://github.com/pyauth/pywarp/blob/main/example
 `examples/chalice/chalicelib/index.html <https://github.com/pyauth/pywarp/blob/main/examples/chalice/chalicelib/index.html>`_
 (frontend) for a complete example.
 
+ML-DSA credentials
+------------------
+
+PyWARP supports registration and sign-in with ML-DSA-44, ML-DSA-65 and ML-DSA-87
+(COSE algorithms ``-48``, ``-49`` and ``-50``). Registration appends the variants supported by the
+installed ``cryptography`` backend to ``pubKeyCredParams``, after the classical algorithms.
+To prefer ML-DSA when an authenticator supports both, move the desired entries to the front of
+that list before sending the options to the browser. OpenSSL builds require OpenSSL 3.5 or newer for ML-DSA.
+
+PyWARP reads the Algorithm Key Pair (AKP) from the attestation object, so registration also works when
+the browser's ``getPublicKey()`` returns ``null``. ML-DSA can sign both assertions and packed attestation
+statements. A packed attestation certificate can use a different algorithm from the credential it attests.
+Credential storage uses the same CBOR representation as other keys. Allow for up to 2,592 bytes of raw public
+key data and 4,627 bytes of raw signature data, plus WebAuthn framing and base64url encoding.
+See `RFC 9964 §5 <https://www.rfc-editor.org/rfc/rfc9964.html#section-5>`_ and the
+`WebAuthn public key accessor <https://www.w3.org/TR/webauthn-3/#sctn-public-key-easy>`_.
+
+If you use a custom storage backend, persist ``ChallengeAccount.offered_algorithms`` with each registration
+challenge and return it at verification. This lets PyWARP check which algorithms the issuing server offered.
+The bundled DynamoDB backend handles this field automatically.
+
 Storage backends
 ----------------
 

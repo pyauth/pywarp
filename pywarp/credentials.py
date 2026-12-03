@@ -6,11 +6,14 @@ from cryptography.hazmat.primitives import hashes
 from cryptography.hazmat.primitives.asymmetric import ec, ed448, ed25519, padding, rsa
 
 from .cose import (
+    AKPParams,
     AlgorithmCurveIds,
     Algorithms,
     EC2Params,
     EllipticCurves,
     KeyTypes,
+    MLDSAPublicKey,
+    MLDSAPublicKeyTypes,
     Params,
     RSAParams,
     SignatureAlgorithms,
@@ -26,6 +29,8 @@ def _key_bytes(parameters: dict[int, object], *, label: int) -> bytes:
 
 
 class CredentialPublicKey:
+    """Decode a WebAuthn credential public key from a CBOR-encoded COSE_Key."""
+
     def __init__(self, cbor_cose_key: bytes | BytesIO) -> None:
         stream = BytesIO(cbor_cose_key) if isinstance(cbor_cose_key, bytes) else cbor_cose_key
         start = stream.tell()
@@ -43,7 +48,11 @@ class CredentialPublicKey:
         self.key_type: int = key_type
         self.algorithm: int = algorithm
         self.cryptography_key: (
-            ec.EllipticCurvePublicKey | rsa.RSAPublicKey | ed25519.Ed25519PublicKey | ed448.Ed448PublicKey
+            ec.EllipticCurvePublicKey
+            | rsa.RSAPublicKey
+            | ed25519.Ed25519PublicKey
+            | ed448.Ed448PublicKey
+            | MLDSAPublicKey
         )
         if self.key_type in (KeyTypes.EC2, KeyTypes.OKP):
             crv = cose_key.get(EC2Params.Curve)
@@ -85,6 +94,17 @@ class CredentialPublicKey:
                     self.cryptography_key = ed448.Ed448PublicKey.from_public_bytes(self.x)
             except (ValueError, UnsupportedAlgorithm) as exc:
                 raise CredentialError("Invalid Edwards public key") from exc
+        elif self.key_type == KeyTypes.AKP:
+            key_class = MLDSAPublicKeyTypes.get(algorithm)
+            if cose_key.keys() != {Params.KTY, Params.ALG, AKPParams.PUB} or key_class is None:
+                raise CredentialError("Invalid AKP public key parameters")
+            public_bytes = _key_bytes(cose_key, label=AKPParams.PUB)
+            try:
+                self.cryptography_key = key_class.from_public_bytes(public_bytes)
+            except ValueError as exc:
+                raise CredentialError("Invalid ML-DSA public key") from exc
+            except UnsupportedAlgorithm as exc:
+                raise CredentialError("ML-DSA is unavailable in the cryptographic backend") from exc
         else:
             raise CredentialError("Unsupported COSE key type")
 
@@ -103,6 +123,8 @@ class Credential:
 
     @_signature_errors()
     def verify(self, signature: bytes, *, signed_data: bytes) -> None:
+        """Verify a WebAuthn signature over authenticator data and the client data hash."""
+
         key = self.public_key.cryptography_key
         if isinstance(key, ec.EllipticCurvePublicKey):
             key.verify(signature, signed_data, ec.ECDSA(SignatureAlgorithms[self.public_key.algorithm]()))

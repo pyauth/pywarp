@@ -104,6 +104,13 @@ requirement, from ``get_challenge_account``. Enforce expiry and single use when 
 For sign-in, ``complete_assertion`` must also check the enrolled key and update its signature counter
 in the same transaction. Expired attempts can be removed separately from serving requests.
 
+With ``SQLAlchemyBackend``, schedule ``backend.purge_expired_challenges()`` as periodic
+database maintenance. Reads and completions enforce the deadline even between cleanups.
+If you created tables using the earlier integration draft, apply this migration before
+starting the updated application on SQLite or PostgreSQL::
+
+    ALTER TABLE pywarp_challenge ADD COLUMN require_user_verification BOOLEAN NOT NULL DEFAULT FALSE;
+
 Example: Chalice app
 --------------------
 

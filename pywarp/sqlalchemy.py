@@ -3,7 +3,7 @@
 from datetime import datetime, timezone
 from secrets import token_bytes
 
-from sqlalchemy import JSON, BigInteger, ForeignKey, String, and_, delete, insert, select, update
+from sqlalchemy import JSON, BigInteger, ForeignKey, String, and_, delete, false, insert, select, update
 from sqlalchemy.engine import Connection, Engine
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import DeclarativeBase, Mapped, Session, mapped_column
@@ -47,6 +47,7 @@ class PendingChallenge(_Base):
     expires_at: Mapped[datetime] = mapped_column(index=True)
     credential_ids: Mapped[list[str]] = mapped_column(JSON)
     user_handle: Mapped[bytes | None]
+    require_user_verification: Mapped[bool] = mapped_column(server_default=false())
 
 
 def _utc_now() -> datetime:
@@ -161,7 +162,7 @@ class SQLAlchemyBackend(CredentialStorageBackend):
         except IntegrityError as exc:
             raise CredentialError("The replacement credential ID is already enrolled") from exc
 
-    def save_challenge(self, challenge: Challenge, *, account: ChallengeAccount, expires_at: datetime) -> None:
+    def _store_challenge(self, challenge: Challenge, *, account: ChallengeAccount, expires_at: datetime) -> None:
         try:
             with self.engine.begin() as connection:
                 connection.execute(
@@ -172,12 +173,22 @@ class SQLAlchemyBackend(CredentialStorageBackend):
                         email=account.email,
                         credential_ids=sorted(key.hex() for key in account.credential_ids),
                         user_handle=account.user_handle,
+                        require_user_verification=account.require_user_verification,
                         expires_at=expires_at.astimezone(timezone.utc).replace(tzinfo=None),
                     )
                 )
-                connection.execute(delete(PendingChallenge).where(PendingChallenge.expires_at <= _utc_now()))
         except IntegrityError as exc:
             raise ChallengeError("Could not create an independent challenge") from exc
+
+    def purge_expired_challenges(self) -> int:
+        """Delete expired challenge rows in one transaction and return the number removed.
+
+        Call from a scheduled maintenance command. Ceremony operations enforce expiry
+        independently of when this command runs.
+        """
+        statement = delete(PendingChallenge).where(PendingChallenge.expires_at <= _utc_now())
+        with self.engine.begin() as connection:
+            return connection.execute(statement).rowcount
 
     def get_challenge_account(self, challenge: Challenge) -> ChallengeAccount:
         with Session(self.engine) as session:
@@ -188,6 +199,7 @@ class SQLAlchemyBackend(CredentialStorageBackend):
                 attempt.email,
                 credential_ids=frozenset(bytes.fromhex(key) for key in attempt.credential_ids),
                 user_handle=attempt.user_handle,
+                require_user_verification=attempt.require_user_verification,
             )
 
     def consume_challenge(self, challenge: Challenge, *, email: str) -> None:

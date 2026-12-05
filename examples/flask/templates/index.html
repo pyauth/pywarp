@@ -2,54 +2,48 @@
 <html lang="en">
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Flask passkey demo</title>
+<title>Security key sign-in</title>
 <main>
-  <h1>Flask passkey demo</h1>
+  <h1>Sign in with a security key or Touch ID</h1>
   {% if session.email %}<p>Signed in as {{ session.email }}.</p>{% endif %}
-  <form id="register">
-    <label>Enrollment token <input name="token" type="password" required></label>
-    <button>Register a passkey</button>
-  </form>
-  <form id="authenticate">
+  <form id="passkeys">
     <label>Email <input name="email" type="email" autocomplete="username" required></label>
-    <button>Sign in with a passkey</button>
+    <button value="signup">Register</button>
+    <button value="login">Sign in</button>
   </form>
   <p id="status" role="status"></p>
 </main>
 <script>
   const statusLine = document.querySelector("#status");
-  async function post(path, body, headers = {}) {
+  async function post(path, body) {
     const response = await fetch("/webauthn/" + path, {
       method: "POST",
-      headers: {"Content-Type": "application/json", ...headers},
+      headers: {"Content-Type": "application/json"},
       body: JSON.stringify(body)
     });
-    if (!response.ok) throw new Error("Request failed (" + response.status + ")");
-    return response.json();
+    const result = await response.json();
+    if (!response.ok) throw new Error(result.error || response.statusText);
+    return result;
   }
-  document.querySelector("#register").addEventListener("submit", async event => {
+  document.querySelector("#passkeys").addEventListener("submit", async event => {
     event.preventDefault();
+    const email = new FormData(event.target).get("email");
+    const signup = event.submitter?.value !== "login";
+    statusLine.textContent = "";
     try {
-      const headers = {"X-Enrollment-Token": new FormData(event.target).get("token")};
-      const options = await post("register/options", {}, headers);
-      const publicKey = PublicKeyCredential.parseCreationOptionsFromJSON(options);
-      const credential = await navigator.credentials.create({publicKey});
-      await post("register", credential.toJSON(), headers);
-      event.target.reset();
-      statusLine.textContent = "Passkey registered.";
-    } catch (error) {
-      statusLine.textContent = error.message;
-    }
-  });
-  document.querySelector("#authenticate").addEventListener("submit", async event => {
-    event.preventDefault();
-    try {
-      const email = new FormData(event.target).get("email");
-      const options = await post("authenticate/options", {email});
-      const publicKey = PublicKeyCredential.parseRequestOptionsFromJSON(options);
-      const credential = await navigator.credentials.get({publicKey});
-      await post("authenticate", credential.toJSON());
-      location.reload();
+      if (signup) {
+        const options = await post("register/options", {email});
+        const publicKey = PublicKeyCredential.parseCreationOptionsFromJSON(options);
+        const credential = await navigator.credentials.create({publicKey});
+        await post("register", {...credential.toJSON(), email});
+        statusLine.textContent = "Registered. You can now sign in.";
+      } else {
+        const options = await post("authenticate/options", {email});
+        const publicKey = PublicKeyCredential.parseRequestOptionsFromJSON(options);
+        const credential = await navigator.credentials.get({publicKey});
+        await post("authenticate", credential.toJSON());
+        location.reload();
+      }
     } catch (error) {
       statusLine.textContent = error.message;
     }

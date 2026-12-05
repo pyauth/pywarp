@@ -23,12 +23,14 @@ class AuthenticatorData:
             self.extension_data_included,
             self.attested_credential_data_included,
             _,
-            _,
-            _,
+            backed_up,
+            backup_eligible,
             self.user_verified,
             _,
             self.user_present,
         ) = flags
+        if backed_up and not backup_eligible:
+            raise AuthenticatorDataError("Backup state requires backup eligibility")
         self.credential: Credential | None = None
         self.aaguid: bytes | None = None
         remaining = BytesIO(auth_data[37:])

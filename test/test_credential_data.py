@@ -4,13 +4,20 @@ import unittest
 import cbor2
 
 from pywarp.authenticators import AuthenticatorData
-from pywarp.exceptions import VerificationError
+from pywarp.exceptions import AuthenticatorDataError, VerificationError
 from test import make_ec_credential
 
 
 class TestAttestedCredentialData(unittest.TestCase):
     header = struct.pack(">32sBI", bytes(32), 0xC1, 3)
     aaguid = bytes(range(16))
+
+    def test_backup_flag_combinations(self) -> None:
+        for flags in (0x00, 0x08, 0x18):
+            with self.subTest(flags=flags):
+                AuthenticatorData(struct.pack(">32sBI", bytes(32), flags, 0))
+        with self.assertRaisesRegex(AuthenticatorDataError, "Backup state requires backup eligibility"):
+            AuthenticatorData(struct.pack(">32sBI", bytes(32), 0x10, 0))
 
     def test_key_boundary_precedes_extension_outputs(self) -> None:
         credential_id = b"k" * 1023

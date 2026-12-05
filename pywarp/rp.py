@@ -196,6 +196,8 @@ class RelyingPartyManager:
             raise ClientDataError("Unexpected WebAuthn origin")
         if client_data.get("crossOrigin", False) is not False:
             raise ClientDataError("Unsupported WebAuthn origin")
+        if "topOrigin" in client_data and client_data["topOrigin"] != origin:
+            raise ClientDataError("Unexpected WebAuthn top origin")
         if auth_data.rp_id_hash != hashlib.sha256(self.rp_id.encode("ascii")).digest():
             raise AuthenticatorDataError("Unexpected authenticator RP ID hash")
 

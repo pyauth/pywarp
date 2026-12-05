@@ -50,6 +50,8 @@ class TestRelyingPartyOrigins(unittest.TestCase):
             ("example.com", {"origin": "https://example.com:8443"}, "origin"),
             ("example.com", {"origin": "https://example.com", "crossOrigin": True}, "Unsupported WebAuthn origin"),
             ("example.com", {"origin": "https://example.com", "crossOrigin": 0}, "Unsupported WebAuthn origin"),
+            ("example.com", {"origin": "https://example.com", "topOrigin": None}, "top origin"),
+            ("example.com", {"origin": "https://example.com", "topOrigin": "https://other.example"}, "top origin"),
         ]
         for kind in ("create", "get"):
             for rp_id, fields, error in cases:
@@ -68,7 +70,16 @@ class TestRelyingPartyOrigins(unittest.TestCase):
         )
         for origin in origins:
             with self.subTest(origin=origin):
-                self.assertIs(self.ceremony("get", "example.com", origin=origin, crossOrigin=False)["verified"], True)
+                result = self.ceremony("get", "example.com", origin=origin, crossOrigin=False, topOrigin=origin)
+                self.assertTrue(result["verified"])
+        for kind in ("create", "get"):
+            with self.subTest(kind=kind), self.assertRaisesRegex(VerificationError, "top origin"):
+                self.ceremony(
+                    kind,
+                    "example.com",
+                    origin="https://login.example.com",
+                    topOrigin="https://accounts.example.com:8443",
+                )
         origins.add("https://changed.example.com")
         with self.assertRaisesRegex(VerificationError, "origin"):
             self.ceremony("get", "example.com", origin="https://changed.example.com")

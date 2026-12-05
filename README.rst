@@ -93,40 +93,16 @@ See `RFC 9964 §5 <https://www.rfc-editor.org/rfc/rfc9964.html#section-5>`_ and 
 Storage backends
 ----------------
 
-Your application is presumably using an application server like uWSGI, a database backend like MySQL, PostgreSQL or
-MongoDB, and maybe a framework like Flask or Django to tie them together. PyWARP makes no assumptions about your
-database, schema, or model. Instead, it provides an abstract class (``pywarp.backends.CredentialStorageBackend``)
-representing an interface for storing and retrieving WebAuthn credential data for your users.
+Pass a ``pywarp.backends.CredentialStorageBackend`` instance to ``RelyingPartyManager``.
+The manager issues independent challenges, binds them to the browser session and ceremony,
+and sets their expiration. For passwordless login, set ``require_user_verification=True``
+on the manager to request and check authenticator user verification for enrollment and sign-in.
 
-To deploy PyWARP, declare a subclass of ``CredentialStorageBackend``. In your subclass, implement bindings to your
-database, then pass an instance of your subclass to ``pywarp.RelyingPartyManager(credential_storage_backend=...)``:
-
-.. code-block:: python
-
-    from pywarp import RelyingPartyManager, Credential
-    from pywarp.backends import CredentialStorageBackend
-
-    class MyDBBackend(CredentialStorageBackend):
-        def __init__(self, ...):
-            self.database_client = ...
-
-        def get_credential_by_email(self, email):
-            user_record = self.database_client.get(email)
-            return Credential(credential_id=user_record["cred_id"],
-                              credential_public_key=user_record["cred_pub_key"])
-
-        def save_credential_for_user(self, email, credential):
-            self.database_client.update(email, {"cred_id": credential.credential_id,
-                                                "cred_pub_key": bytes(credential.public_key)})
-
-        def save_challenge_for_user(self, email, challenge, type):
-            self.database_client.update(email, {type + "challenge": challenge})
-
-        def get_challenge_for_user(self, email, type):
-            user_record = self.database_client.get(email)
-            return user_record[type + "challenge"]
-
-    my_rp = RelyingPartyManager(credential_storage_backend=MyDBBackend(...), ...)
+A custom backend implements ``_store_challenge`` to insert the challenge, its deadline, and the
+account snapshot supplied by ``save_challenge``. Return that snapshot, including its user-verification
+requirement, from ``get_challenge_account``. Enforce expiry and single use when consuming the challenge.
+For sign-in, ``complete_assertion`` must also check the enrolled key and update its signature counter
+in the same transaction. Expired attempts can be removed separately from serving requests.
 
 Example: Chalice app
 --------------------

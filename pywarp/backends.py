@@ -1,5 +1,5 @@
 import hashlib
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import datetime, timezone
 from secrets import token_bytes
 from typing import TYPE_CHECKING, Literal
@@ -82,7 +82,17 @@ class CredentialStorageBackend:
         expires_at: datetime,
         require_user_verification: bool = False,
     ) -> None:
-        """Create an independent attempt and persist its UV requirement. Reject collisions."""
+        """Store one attempt with the user-verification policy in force at issuance.
+
+        Backends can implement ``_store_challenge`` to receive the complete account
+        snapshot, including any user-verification requirement from the caller.
+        """
+        if require_user_verification:
+            account = replace(account, require_user_verification=True)
+        self._store_challenge(challenge, account=account, expires_at=expires_at)
+
+    def _store_challenge(self, challenge: Challenge, *, account: ChallengeAccount, expires_at: datetime) -> None:
+        """Insert the challenge, deadline and account snapshot atomically, rejecting collisions."""
         raise NotImplementedError()
 
     def get_challenge_account(self, challenge: Challenge) -> ChallengeAccount:
@@ -220,14 +230,7 @@ class DynamoBackend(CredentialStorageBackend):
                 raise CredentialError("The account credential changed or already exists") from exc
             raise
 
-    def save_challenge(
-        self,
-        challenge: Challenge,
-        *,
-        account: ChallengeAccount,
-        expires_at: datetime,
-        require_user_verification: bool = False,
-    ) -> None:
+    def _store_challenge(self, challenge: Challenge, *, account: ChallengeAccount, expires_at: datetime) -> None:
         self.ChallengeModel(
             challenge.value,
             session_binding=challenge.session_binding,
@@ -235,7 +238,7 @@ class DynamoBackend(CredentialStorageBackend):
             email=account.email,
             credential_ids=set(account.credential_ids),
             user_handle=account.user_handle,
-            require_user_verification=require_user_verification or account.require_user_verification,
+            require_user_verification=account.require_user_verification,
             expires_at=expires_at,
         ).save(condition=self.ChallengeModel.value.does_not_exist())
 

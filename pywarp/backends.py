@@ -37,6 +37,7 @@ class ChallengeAccount:
     email: str
     credential_ids: frozenset[bytes] = frozenset()
     user_handle: bytes | None = None
+    require_user_verification: bool = False
 
 
 class CredentialStorageBackend:
@@ -73,12 +74,19 @@ class CredentialStorageBackend:
         """Rotate only the named key to an unused ID after the application authorizes replacement."""
         raise NotImplementedError()
 
-    def save_challenge(self, challenge: Challenge, *, account: ChallengeAccount, expires_at: datetime) -> None:
-        """Create an independent attempt. Reject collisions without replacing a previous attempt."""
+    def save_challenge(
+        self,
+        challenge: Challenge,
+        *,
+        account: ChallengeAccount,
+        expires_at: datetime,
+        require_user_verification: bool = False,
+    ) -> None:
+        """Create an independent attempt and persist its UV requirement. Reject collisions."""
         raise NotImplementedError()
 
     def get_challenge_account(self, challenge: Challenge) -> ChallengeAccount:
-        """Return the account of a matching, unexpired attempt. Otherwise raise VerificationError."""
+        """Return the account and UV requirement of a matching, unexpired attempt or raise VerificationError."""
         raise NotImplementedError()
 
     def consume_challenge(self, challenge: Challenge, *, email: str) -> None:
@@ -122,6 +130,7 @@ class DynamoBackend(CredentialStorageBackend):
             email = pynamodb.attributes.UnicodeAttribute()
             credential_ids = pynamodb.attributes.BinarySetAttribute(legacy_encoding=False)
             user_handle = pynamodb.attributes.BinaryAttribute(null=True, legacy_encoding=False)
+            require_user_verification = pynamodb.attributes.BooleanAttribute(default=False)
             expires_at = pynamodb.attributes.TTLAttribute()
 
         self.UserModel = UserModel
@@ -211,7 +220,14 @@ class DynamoBackend(CredentialStorageBackend):
                 raise CredentialError("The account credential changed or already exists") from exc
             raise
 
-    def save_challenge(self, challenge: Challenge, *, account: ChallengeAccount, expires_at: datetime) -> None:
+    def save_challenge(
+        self,
+        challenge: Challenge,
+        *,
+        account: ChallengeAccount,
+        expires_at: datetime,
+        require_user_verification: bool = False,
+    ) -> None:
         self.ChallengeModel(
             challenge.value,
             session_binding=challenge.session_binding,
@@ -219,6 +235,7 @@ class DynamoBackend(CredentialStorageBackend):
             email=account.email,
             credential_ids=set(account.credential_ids),
             user_handle=account.user_handle,
+            require_user_verification=require_user_verification or account.require_user_verification,
             expires_at=expires_at,
         ).save(condition=self.ChallengeModel.value.does_not_exist())
 
@@ -234,7 +251,10 @@ class DynamoBackend(CredentialStorageBackend):
         ):
             raise ChallengeError("Invalid or expired challenge")
         return ChallengeAccount(
-            record.email, credential_ids=frozenset(record.credential_ids or ()), user_handle=record.user_handle
+            record.email,
+            credential_ids=frozenset(record.credential_ids or ()),
+            user_handle=record.user_handle,
+            require_user_verification=record.require_user_verification,
         )
 
     def consume_challenge(self, challenge: Challenge, *, email: str) -> None:

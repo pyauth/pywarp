@@ -3,6 +3,7 @@
 import os
 import sys
 import unittest
+from dataclasses import replace
 from datetime import datetime, timezone
 from secrets import token_bytes
 from threading import Lock
@@ -68,10 +69,19 @@ class MemoryBackend(CredentialStorageBackend):
             del self.sign_counts[email, expected_credential_id]
             self.sign_counts[email, credential.id] = sign_count
 
-    def save_challenge(self, challenge: Challenge, *, account: ChallengeAccount, expires_at: datetime) -> None:
+    def save_challenge(
+        self,
+        challenge: Challenge,
+        *,
+        account: ChallengeAccount,
+        expires_at: datetime,
+        require_user_verification: bool = False,
+    ) -> None:
         with self.lock:
             if challenge.value in self.challenges:
                 raise VerificationError("Challenge already exists")
+            if require_user_verification:
+                account = replace(account, require_user_verification=True)
             self.challenges[challenge.value] = (challenge, account, expires_at)
 
     def _account_for(self, challenge: Challenge) -> ChallengeAccount:

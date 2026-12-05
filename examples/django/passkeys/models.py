@@ -24,9 +24,7 @@ class EnrolledCredential(models.Model):
     sign_count = models.PositiveBigIntegerField()
 
     class Meta:
-        constraints = [
-            models.UniqueConstraint(fields=["account", "credential_id"], name="pywarp_account_credential_unique")
-        ]
+        constraints = [models.UniqueConstraint(fields=["account", "credential_id"], name="passkeys_account_key_unique")]
 
 
 class PendingChallenge(models.Model):

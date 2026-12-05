@@ -113,13 +113,13 @@ class TestWebAuthn3Vectors(unittest.TestCase):
                     attestation=bytes.fromhex(registration["attestationObject"]),
                 )
                 with published_challenge(rp, registration["challenge"]):
-                    rp.get_registration_options(self.email, session_id=self.session)
+                    rp.start_registration(self.email, session_id=self.session)
                 if vector["name"] == "16.15":
                     with self.assertRaisesRegex(VerificationError, "^Unsupported attestation format$"):
-                        rp.register(credential_json, email=self.email, session_id=self.session)
+                        rp.finish_registration(credential_json, expected_email=self.email, session_id=self.session)
                     self.skipTest("Apple anonymous attestation is unsupported")
-                result = rp.register(credential_json, email=self.email, session_id=self.session)
-                self.assertTrue(result["registered"])
+                result = rp.finish_registration(credential_json, expected_email=self.email, session_id=self.session)
+                self.assertEqual(result["credential_id"], b64url_encode(bytes.fromhex(vector["credentialId"])))
                 self.assertEqual(
                     backend.get_credential_ids_for_user(self.email), [bytes.fromhex(vector["credentialId"])]
                 )
@@ -130,14 +130,14 @@ class TestWebAuthn3Vectors(unittest.TestCase):
         backend = MemoryBackend()
         rp = self.relying_party(backend)
         with published_challenge(rp, registration["challenge"]):
-            rp.get_registration_options(self.email, session_id=self.session)
+            rp.start_registration(self.email, session_id=self.session)
         response = registration_json(
             b"another credential",
             client_data=bytes.fromhex(registration["clientDataJSON"]),
             attestation=bytes.fromhex(registration["attestationObject"]),
         )
         with self.assertRaisesRegex(VerificationError, "does not match the attested credential"):
-            rp.register(response, email=self.email, session_id=self.session)
+            rp.finish_registration(response, expected_email=self.email, session_id=self.session)
         self.assertEqual(backend.get_credential_ids_for_user(self.email), [])
 
     def test_u2f_registration_requires_trusted_root(self) -> None:
@@ -145,15 +145,15 @@ class TestWebAuthn3Vectors(unittest.TestCase):
         vector = next(v for v in self.fixtures["vectors"] if v["name"] == "16.16")
         registration = vector["registration"]
         with published_challenge(rp, registration["challenge"]):
-            rp.get_registration_options(self.email, session_id=self.session)
+            rp.start_registration(self.email, session_id=self.session)
         with self.assertRaisesRegex(VerificationError, "Configure trusted attestation certificates for fido-u2f"):
-            rp.register(
+            rp.finish_registration(
                 registration_json(
                     bytes.fromhex(vector["credentialId"]),
                     client_data=bytes.fromhex(registration["clientDataJSON"]),
                     attestation=bytes.fromhex(registration["attestationObject"]),
                 ),
-                email=self.email,
+                expected_email=self.email,
                 session_id=self.session,
             )
 
@@ -175,8 +175,8 @@ class TestWebAuthn3Vectors(unittest.TestCase):
                 )
                 authentication = vector["authentication"]
                 with published_challenge(rp, authentication["challenge"]):
-                    rp.get_authentication_options(self.email, session_id=self.session)
-                result = rp.verify(
+                    rp.start_authentication(self.email, session_id=self.session)
+                result = rp.finish_authentication(
                     authentication_json(
                         raw_id,
                         client_data=bytes.fromhex(authentication["clientDataJSON"]),
@@ -185,7 +185,6 @@ class TestWebAuthn3Vectors(unittest.TestCase):
                     ),
                     session_id=self.session,
                 )
-                self.assertTrue(result["verified"])
                 self.assertEqual(result["email"], self.email)
                 self.assertEqual(result["credential_id"], base64.urlsafe_b64encode(raw_id).decode().rstrip("="))
 
@@ -202,7 +201,7 @@ class TestWebAuthn3Vectors(unittest.TestCase):
                 backend = MemoryBackend()
                 rp = self.relying_party(backend)
                 if not per_key:
-                    registration = rp.get_registration_options(self.email, session_id=self.session, prf=prf)
+                    registration = rp.start_registration(self.email, session_id=self.session, prf=prf)
                     self.assertEqual(registration["extensions"], {"prf": prf.as_json()})
                     self.assertEqual(
                         PRFOutputs.from_client_extensions({"prf": {"enabled": True}}, registration=True),
@@ -212,7 +211,7 @@ class TestWebAuthn3Vectors(unittest.TestCase):
                 backend.add_credential_for_user(
                     self.email, credential=make_ec_credential(credential_id)[0], sign_count=0
                 )
-                assertion = rp.get_authentication_options(self.email, session_id=self.session, prf=prf)
+                assertion = rp.start_authentication(self.email, session_id=self.session, prf=prf)
                 expected: dict[str, object] = {}
                 if "eval" in inputs:
                     expected["eval"] = {k: b64url_encode(bytes.fromhex(v)) for k, v in inputs["eval"].items()}
@@ -250,8 +249,8 @@ class TestWebAuthn3Vectors(unittest.TestCase):
                     name: base64.urlsafe_b64encode(bytes.fromhex(value)).decode().rstrip("=")
                     for name, value in example["eval"].items()
                 }
-                registration = rp.get_registration_options(self.email, session_id=self.session, prf=prf)
-                authentication = rp.get_authentication_options(self.email, session_id=self.session, prf=prf)
+                registration = rp.start_registration(self.email, session_id=self.session, prf=prf)
+                authentication = rp.start_authentication(self.email, session_id=self.session, prf=prf)
                 for options in (registration, authentication):
                     self.assertEqual(json.loads(json.dumps(options))["extensions"]["prf"], {"eval": expected_eval})
                 client_results = {

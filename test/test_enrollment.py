@@ -24,7 +24,7 @@ class TestAccountEnrollment(unittest.TestCase):
             credential_storage_backend=backend,
             attestation_trust={"fido-u2f": CertificateTrust(())},
         )
-        options = rp.get_registration_options(email, session_id="session")
+        options = rp.start_registration(email, session_id="session")
         self.assertEqual(options["pubKeyCredParams"], [{"type": "public-key", "alg": -35}])
         client_data = json.dumps(
             {"type": "webauthn.create", "origin": "https://example.org", "challenge": options["challenge"]}
@@ -35,9 +35,9 @@ class TestAccountEnrollment(unittest.TestCase):
         with patch("pywarp.rp.FIDOU2FAttestationStatement") as statement:
             statement.return_value.validate.return_value.credential = key
             with self.assertRaisesRegex(VerificationError, "not offered"):
-                rp.register(
+                rp.finish_registration(
                     registration_json(b"es256", client_data=client_data, attestation=attestation),
-                    email=email,
+                    expected_email=email,
                     session_id="session",
                 )
         self.assertEqual(backend.get_credential_ids_for_user(email), [])
@@ -53,7 +53,7 @@ class TestAccountEnrollment(unittest.TestCase):
         )
 
         def start(session: str) -> bytes:
-            options = rp.get_registration_options(owner, session_id=session)
+            options = rp.start_registration(owner, session_id=session)
             return json.dumps(
                 {"type": "webauthn.create", "origin": "https://example.org", "challenge": options["challenge"]}
             ).encode()
@@ -67,27 +67,27 @@ class TestAccountEnrollment(unittest.TestCase):
         with patch("pywarp.rp.FIDOU2FAttestationStatement") as verifier:
             verifier.return_value.validate.return_value.credential = original
             with self.assertRaises(VerificationError):
-                rp.register(
+                rp.finish_registration(
                     registration_json(b"original", client_data=first, attestation=attestation),
-                    email=owner,
+                    expected_email=owner,
                     session_id="second-session",
                 )
             with self.assertRaises(VerificationError):
-                rp.register(
+                rp.finish_registration(
                     registration_json(b"original", client_data=first, attestation=attestation),
-                    email="different@example.org",
+                    expected_email="different@example.org",
                     session_id="first-session",
                 )
             self.assertFalse(backend.credentials)
-            rp.register(
+            original_identity = rp.finish_registration(
                 registration_json(b"original", client_data=first, attestation=attestation),
-                email=owner,
+                expected_email=owner,
                 session_id="first-session",
             )
             verifier.return_value.validate.return_value.credential = additional
-            rp.register(
+            second_identity = rp.finish_registration(
                 registration_json(b"second", client_data=second, attestation=attestation),
-                email=owner,
+                expected_email=owner,
                 session_id="second-session",
             )
             # Even a fresh enrollment attempt cannot overwrite an existing ID with a different key.
@@ -95,15 +95,25 @@ class TestAccountEnrollment(unittest.TestCase):
                 b"original", credential_public_key=bytes(additional.public_key)
             )
             with self.assertRaises(VerificationError):
-                rp.register(
+                rp.finish_registration(
                     registration_json(b"original", client_data=start("first-session"), attestation=attestation),
-                    email=owner,
+                    expected_email=owner,
                     session_id="first-session",
                 )
+        self.assertEqual(
+            original_identity,
+            {
+                "email": owner,
+                "user_handle": b64url_encode(backend.get_user_handle(owner)),
+                "credential_id": b64url_encode(b"original"),
+                "public_key_algorithm": -7,
+            },
+        )
+        self.assertEqual(second_identity, {**original_identity, "credential_id": b64url_encode(b"second")})
         self.assertIs(backend.get_credential_for_user(owner, credential_id=b"original"), original)
         self.assertIs(backend.get_credential_for_user(owner, credential_id=b"second"), additional)
         self.assertEqual(backend.sign_counts, {(owner, b"original"): 7, (owner, b"second"): 7})
-        excluded = rp.get_registration_options(owner, session_id="first-session")["excludeCredentials"]
+        excluded = rp.start_registration(owner, session_id="first-session")["excludeCredentials"]
         assert isinstance(excluded, list)
         self.assertCountEqual(
             excluded, [{"type": "public-key", "id": b64url_encode(i)} for i in (b"original", b"second")]
@@ -121,9 +131,10 @@ class TestAccountEnrollment(unittest.TestCase):
         backend.add_credential_for_user(owner, credential=second, sign_count=0)
         backend.add_credential_for_user("other@example.org", credential=other, sign_count=0)
         auth_data = struct.pack(">32sBI", hashlib.sha256(b"example.org").digest(), 1, 0)
+        expected_handle = b64url_encode(backend.get_user_handle(owner))
         for selected_id, selected_key in zip(owner_ids, [first_key, second_key]):
             with self.subTest(selected_id=selected_id):
-                options = rp.get_authentication_options(owner, session_id="session", credential_ids=owner_ids)
+                options = rp.start_authentication(owner, session_id="session", credential_ids=owner_ids)
                 allowed = options["allowCredentials"]
                 assert isinstance(allowed, list)
                 self.assertCountEqual(allowed, [{"type": "public-key", "id": b64url_encode(i)} for i in owner_ids])
@@ -134,25 +145,33 @@ class TestAccountEnrollment(unittest.TestCase):
                 signed_data = auth_data + hashlib.sha256(client_data).digest()
                 other_signature = other_key.sign(signed_data, ec.ECDSA(hashes.SHA256()))
                 with self.assertRaises(VerificationError):
-                    rp.verify(
+                    rp.finish_authentication(
                         authentication_json(
                             b"other-key", client_data=client_data, auth_data=auth_data, signature=other_signature
                         ),
-                        email=owner,
+                        expected_email=owner,
                         session_id="session",
                     )
                 with self.assertRaises(SignatureVerificationError):
-                    rp.verify(
+                    rp.finish_authentication(
                         authentication_json(
                             selected_id, client_data=client_data, auth_data=auth_data, signature=other_signature
                         ),
-                        email=owner,
+                        expected_email=owner,
                         session_id="session",
                     )
                 signature = selected_key.sign(signed_data, ec.ECDSA(hashes.SHA256()))
-                result = rp.verify(
+                result = rp.finish_authentication(
                     authentication_json(selected_id, client_data=client_data, auth_data=auth_data, signature=signature),
-                    email=owner,
+                    expected_email=owner,
                     session_id="session",
                 )
-                self.assertTrue(result["verified"])
+                self.assertEqual(
+                    result,
+                    {
+                        "email": owner,
+                        "user_handle": expected_handle,
+                        "credential_id": b64url_encode(selected_id),
+                        "public_key_algorithm": -7,
+                    },
+                )

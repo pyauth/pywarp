@@ -35,12 +35,28 @@ class _AuthenticationOptions(TypedDict, total=False):
     extensions: dict[str, object]
 
 
-class VerifiedAssertion(TypedDict):
-    """Account email and base64url credential ID from a verified assertion."""
+class CredentialIdentity(TypedDict):
+    """Identify the enrolled credential and the account that holds it.
 
-    verified: Literal[True]
+    Both finish methods return this JSON-ready mapping. ``email`` identifies
+    the application account. ``user_handle`` is its opaque WebAuthn user ID.
+    The handle and ``credential_id`` are unpadded base64url strings.
+    ``public_key_algorithm`` is the integer COSE algorithm of the credential key.
+    """
+
     email: str
+    user_handle: str
     credential_id: str
+    public_key_algorithm: int
+
+
+def _credential_identity(email: str, *, user_handle: bytes, credential_id: bytes, algorithm: int) -> CredentialIdentity:
+    return {
+        "email": email,
+        "user_handle": b64url_encode(user_handle),
+        "credential_id": b64url_encode(credential_id),
+        "public_key_algorithm": algorithm,
+    }
 
 
 def _invalid_json_constant(value: str) -> None:
@@ -128,7 +144,13 @@ def _ascii_hostname(hostname: str) -> str:
 
 
 class RelyingPartyManager:
-    """Configure the RP ID and allowed web origins from trusted application settings.
+    """Start and finish WebAuthn registration and authentication ceremonies.
+
+    Each start method saves a challenge tied to the browser session and returns
+    options to send to the browser. Each finish method verifies the browser's
+    credential JSON against that challenge.
+
+    Configure the RP ID and allowed web origins from trusted application settings.
 
     Use the browser's ASCII hostname (punycode for internationalized domains).
     The default expected origin is `https://<rp_id>`. To serve multiple origins or
@@ -209,40 +231,38 @@ class RelyingPartyManager:
             self.require_user_verification or requested or (account is not None and account.require_user_verification)
         )
 
-    def _save_challenge(
-        self, challenge: Challenge, *, account: ChallengeAccount, require_user_verification: bool
-    ) -> None:
-        backend = self.storage_backend
-        expires_at = datetime.now(timezone.utc) + self.challenge_lifetime
-        if require_user_verification:
-            backend.save_challenge(challenge, account=account, expires_at=expires_at, require_user_verification=True)
-        else:
-            # Existing backends can continue issuing attempts under the default policy.
-            backend.save_challenge(challenge, account=account, expires_at=expires_at)
+    def _save_challenge(self, challenge: Challenge, *, account: ChallengeAccount) -> None:
+        self.storage_backend.save_challenge(
+            challenge, account=account, expires_at=datetime.now(timezone.utc) + self.challenge_lifetime
+        )
 
-    def get_registration_options(
+    def start_registration(
         self,
         email: str,
         *,
-        display_name: str | None = None,
-        icon: str | None = None,
         session_id: str,
+        display_name: str | None = None,
         require_user_verification: bool = False,
         prf: PRFInputs | None = None,
     ) -> dict[str, object]:
-        """Prefer a discoverable credential for email-first sign-in.
+        """Save a registration challenge and return creation options for the browser.
 
-        Set ``require_user_verification=True`` to request and enforce UV for this registration.
+        Use this for signup or to add another credential to an authorized account.
+        The email identifies the account. Its enrolled credential IDs are sent
+        in ``excludeCredentials``. Set ``require_user_verification=True`` to request
+        and enforce authenticator user verification for this registration.
         """
         challenge = self._new_challenge(session_id, purpose="registration")
-        require_user_verification = self._requires_uv(require_user_verification)
         backend = self.storage_backend
         user_handle = backend.get_user_handle(email)
         if not isinstance(user_handle, bytes) or not 1 <= len(user_handle) <= 64 or user_handle == email.encode():
             raise CredentialError("Enrollment requires an opaque user handle of 1 to 64 bytes")
 
+        account = ChallengeAccount(
+            email, user_handle=user_handle, require_user_verification=self._requires_uv(require_user_verification)
+        )
         selection = {"residentKey": "preferred"}
-        if require_user_verification:
+        if account.require_user_verification:
             selection["userVerification"] = "required"
         options: dict[str, object] = {
             "challenge": b64url_encode(challenge.value),
@@ -254,7 +274,6 @@ class RelyingPartyManager:
                 "id": b64url_encode(user_handle),
                 "name": email,
                 "displayName": display_name if display_name else email,
-                "icon": icon,
             },
             "pubKeyCredParams": [{"type": "public-key", "alg": alg} for alg in _CREDENTIAL_ALGORITHMS],
             "timeout": int(self.challenge_lifetime.total_seconds() * 1000),
@@ -265,14 +284,10 @@ class RelyingPartyManager:
         if prf is not None:
             options["extensions"] = {"prf": prf.as_json()}
 
-        self._save_challenge(
-            challenge,
-            account=ChallengeAccount(email, user_handle=user_handle),
-            require_user_verification=require_user_verification,
-        )
+        self._save_challenge(challenge, account=account)
         return options
 
-    def get_authentication_options(
+    def start_authentication(
         self,
         email: str,
         *,
@@ -281,7 +296,7 @@ class RelyingPartyManager:
         require_user_verification: bool = False,
         prf: PRFInputs | None = None,
     ) -> _AuthenticationOptions:
-        """Start email-first sign-in with a discoverable credential.
+        """Save an authentication challenge for the account and return request options for the browser.
 
         By default, every email receives the same options apart from a fresh
         challenge. PyWARP checks that the credential belongs to that account at sign-in.
@@ -297,7 +312,7 @@ class RelyingPartyManager:
 
            ids = backend.get_credential_ids_for_user(email)
            if ids:
-               options = rp.get_authentication_options(email, session_id=session_id, credential_ids=ids)
+               options = rp.start_authentication(email, session_id=session_id, credential_ids=ids)
         """
         if credential_ids is not None and not credential_ids:
             raise ValueError("credential_ids must contain at least one credential ID")
@@ -312,38 +327,40 @@ class RelyingPartyManager:
         if credential_ids is None and prf is not None and prf.eval_by_credential:
             credential_ids = prf.eval_by_credential.keys()
         account = backend.get_authentication_account(email)
+        eligible_ids = account.credential_ids
         if credential_ids is not None:
             options["allowCredentials"] = _credential_descriptors(credential_ids)
-            account = replace(account, email=email, credential_ids=account.credential_ids.intersection(credential_ids))
+            eligible_ids = eligible_ids.intersection(credential_ids)
         if prf is not None:
             options["extensions"] = {"prf": prf.as_json(allowed_ids=credential_ids or ())}
 
-        require_user_verification = self._requires_uv(require_user_verification, account=account)
-        if require_user_verification:
+        snapshot = replace(
+            account,
+            credential_ids=eligible_ids,
+            require_user_verification=self._requires_uv(require_user_verification, account=account),
+        )
+        if snapshot.require_user_verification:
             options["userVerification"] = "required"
-        self._save_challenge(challenge, account=account, require_user_verification=require_user_verification)
+        self._save_challenge(challenge, account=snapshot)
         return options
 
     # https://www.w3.org/TR/webauthn-3/#sctn-registering-a-new-credential
-    def register(
+    def finish_registration(
         self,
         credential_json: Mapping[str, object],
         *,
-        email: str,
+        expected_email: str,
         session_id: str,
         require_user_verification: bool = False,
-    ) -> dict[str, bool]:
-        """Register the credential returned by ``navigator.credentials.create()`` for the supplied email.
+    ) -> CredentialIdentity:
+        """Enroll the credential and return its identity and the account that holds it.
 
-        Pass the parsed JSON body produced by the browser's ``credential.toJSON()``.
-        PyWARP decodes the base64url fields and uses the original client data bytes.
-        The server enforces UV if the issued challenge or this endpoint requires it.
-
-        .. code-block:: python
-
-           rp.register(credential_json, email=email, session_id=session_id)
+        Pass the parsed ``credential.toJSON()`` result from the browser, the session
+        ID used at the start, and the account currently authorized to enroll.
+        The saved challenge must belong to ``expected_email``. The manager, the
+        issued challenge or this call can require authenticator user verification.
         """
-        if not re.match(r"[^@]+@[^@]+\.[^@]+", email):
+        if not re.match(r"[^@]+@[^@]+\.[^@]+", expected_email):
             raise CredentialError("Invalid email address")
         raw_id, response = _credential_response(credential_json)
         client_data_json = _credential_bytes(response, member="clientDataJSON")
@@ -355,9 +372,10 @@ class RelyingPartyManager:
             _decode_challenge(client_data.get("challenge")), session_id=session_id, purpose="registration"
         )
         account = backend.get_challenge_account(challenge)
-        if account.email != email:
+        if account.email != expected_email:
             raise CredentialError("Challenge belongs to another account")
-        if account.user_handle != backend.get_user_handle(account.email):
+        user_handle = backend.get_user_handle(account.email)
+        if account.user_handle != user_handle:
             raise CredentialError("The account user handle has changed")
         fmt, auth_data, statement = _decode_attestation(attestation_object)
         authenticator_data = AuthenticatorData(auth_data)
@@ -415,29 +433,29 @@ class RelyingPartyManager:
         backend.add_credential_for_user(
             email=account.email, credential=credential, sign_count=authenticator_data.signature_counter
         )
-        return {"registered": True}
+        return _credential_identity(
+            account.email, user_handle=user_handle, credential_id=raw_id, algorithm=credential.public_key.algorithm
+        )
 
     # https://www.w3.org/TR/webauthn-3/#sctn-verifying-assertion
-    def verify(
+    def finish_authentication(
         self,
         credential_json: Mapping[str, object],
         *,
-        email: str | None = None,
         session_id: str,
+        expected_email: str | None = None,
         require_user_verification: bool = False,
-    ) -> VerifiedAssertion:
-        """Verify the browser assertion and return the account bound to the challenge.
+    ) -> CredentialIdentity:
+        """Verify an assertion and return the identity of the signing credential and its account.
 
-        Pass the parsed ``credential.toJSON()`` result from ``navigator.credentials.get()``.
-        Set ``require_user_verification=True`` for an endpoint that requires signed UV
-        on every assertion. A challenge issued with required UV always enforces it.
-        If PRF results are used for client-side encryption, remove
+        Pass the parsed ``credential.toJSON()`` result and the session ID used at
+        the start. For MFA or step-up, pass the account being authorized as
+        ``expected_email``. Require user verification at the start to prompt the
+        authenticator. A sensitive endpoint can also require it here. Verification
+        always enforces the requirements saved with the challenge.
+
+        When PRF results are used for client-side encryption, remove
         ``clientExtensionResults.prf.results`` in the browser before sending the credential.
-
-        .. code-block:: python
-
-           assertion = rp.verify(credential_json, session_id=session_id)
-           email = assertion["email"]
         """
         raw_id, response = _credential_response(credential_json)
         client_data_json = _credential_bytes(response, member="clientDataJSON")
@@ -453,7 +471,7 @@ class RelyingPartyManager:
             _decode_challenge(client_data.get("challenge")), session_id=session_id, purpose="authentication"
         )
         account = backend.get_challenge_account(challenge)
-        if email is not None and email != account.email:
+        if expected_email is not None and expected_email != account.email:
             raise CredentialError("Challenge belongs to another account")
         if raw_id not in account.credential_ids:
             raise ChallengeError("Credential ID does not match the issued challenge")
@@ -474,8 +492,9 @@ class RelyingPartyManager:
         backend.complete_assertion(
             challenge, email=account.email, credential=credential, sign_count=auth_data.signature_counter
         )
-        return {
-            "verified": True,
-            "email": account.email,
-            "credential_id": b64url_encode(credential.id).rstrip("="),
-        }
+        return _credential_identity(
+            account.email,
+            user_handle=account.user_handle,
+            credential_id=raw_id,
+            algorithm=credential.public_key.algorithm,
+        )

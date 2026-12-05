@@ -16,7 +16,7 @@ from rest_framework.permissions import AllowAny, IsAuthenticated
 from rest_framework.request import Request
 from rest_framework.response import Response
 
-from pywarp import RelyingPartyManager, VerificationError, VerifiedAssertion
+from pywarp import CredentialIdentity, RelyingPartyManager, VerificationError
 
 
 class _AuthenticationOptions(serializers.Serializer[dict[str, str]]):
@@ -26,7 +26,7 @@ class _AuthenticationOptions(serializers.Serializer[dict[str, str]]):
 class VerifiedCallback(Protocol):
     """Application hook for establishing a login following WebAuthn verification."""
 
-    def __call__(self, request: Request, *, assertion: VerifiedAssertion) -> None: ...
+    def __call__(self, request: Request, *, assertion: CredentialIdentity) -> None: ...
 
 
 def _credential_json(request: Request) -> dict[str, object]:
@@ -60,21 +60,21 @@ def ceremony_urls(
     callbacks, which may raise DRF's PermissionDenied.
     """
 
-    def registration_options(request: Request) -> object:
-        return manager.get_registration_options(enrollment_email(request), session_id=_session_id(request))
+    def start_registration(request: Request) -> object:
+        return manager.start_registration(enrollment_email(request), session_id=_session_id(request))
 
-    def register(request: Request) -> object:
-        return manager.register(
-            _credential_json(request), email=enrollment_email(request), session_id=_session_id(request)
+    def finish_registration(request: Request) -> object:
+        return manager.finish_registration(
+            _credential_json(request), expected_email=enrollment_email(request), session_id=_session_id(request)
         )
 
-    def authentication_options(request: Request) -> object:
+    def start_authentication(request: Request) -> object:
         data = _AuthenticationOptions(data=request.data)
         data.is_valid(raise_exception=True)
-        return manager.get_authentication_options(data.validated_data["email"], session_id=_session_id(request))
+        return manager.start_authentication(data.validated_data["email"], session_id=_session_id(request))
 
-    def authenticate(request: Request) -> object:
-        result = manager.verify(_credential_json(request), session_id=_session_id(request))
+    def finish_authentication(request: Request) -> object:
+        result = manager.finish_authentication(_credential_json(request), session_id=_session_id(request))
         on_verified(request, assertion=result)
         return result
 
@@ -97,8 +97,8 @@ def ceremony_urls(
         return path(pattern, endpoint)
 
     return [
-        route("register/options", handle=registration_options, enrollment=True),
-        route("register", handle=register, enrollment=True),
-        route("authenticate/options", handle=authentication_options),
-        route("authenticate", handle=authenticate),
+        route("register/options", handle=start_registration, enrollment=True),
+        route("register", handle=finish_registration, enrollment=True),
+        route("authenticate/options", handle=start_authentication),
+        route("authenticate", handle=finish_authentication),
     ]

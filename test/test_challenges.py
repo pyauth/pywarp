@@ -41,24 +41,24 @@ class TestChallenges(unittest.TestCase):
         self.backend.add_credential_for_user(self.email, credential=self.credential, sign_count=0)
 
     def registration_challenge(self) -> bytes:
-        options = self.rp.get_registration_options(self.email, session_id=self.session)
+        options = self.rp.start_registration(self.email, session_id=self.session)
         challenge = options["challenge"]
         assert isinstance(challenge, str)
         return b64url_decode(challenge)
 
     def authentication_challenge(self) -> bytes:
-        options = self.rp.get_authentication_options(self.email, session_id=self.session)
+        options = self.rp.start_authentication(self.email, session_id=self.session)
         return b64url_decode(options["challenge"])
 
     def finish_authentication(self, challenge: bytes, session: str, email: str) -> None:
         client_data = json.dumps(
             {"type": "webauthn.get", "challenge": b64url_encode(challenge), "origin": "https://example.com"}
         ).encode()
-        self.rp.verify(
+        self.rp.finish_authentication(
             authentication_json(
                 self.credential.id, client_data=client_data, auth_data=self.auth_data, signature=b"signature"
             ),
-            email=email,
+            expected_email=email,
             session_id=session,
         )
 
@@ -84,7 +84,7 @@ class TestChallenges(unittest.TestCase):
 
     def test_empty_session(self) -> None:
         with self.assertRaises(VerificationError):
-            self.rp.get_registration_options(self.email, session_id="")
+            self.rp.start_registration(self.email, session_id="")
         self.assertFalse(self.backend.challenges)
 
     def test_concurrent_authentication_completes_once(self) -> None:
@@ -117,9 +117,9 @@ class TestChallenges(unittest.TestCase):
             statement.return_value.validate.side_effect = validate
             attempts = [
                 pool.submit(
-                    self.rp.register,
+                    self.rp.finish_registration,
                     registration_json(self.credential.id, client_data=client_data, attestation=attestation),
-                    email=self.email,
+                    expected_email=self.email,
                     session_id=self.session,
                 )
                 for _ in range(2)

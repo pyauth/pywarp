@@ -30,7 +30,7 @@ class TestNoneAttestation(unittest.TestCase):
                 rp = configure(credential_storage_backend=backend)
                 email = "user@example.org"
                 with patch("pywarp.rp.secrets.token_bytes", return_value=bytes.fromhex(registration["challenge"])):
-                    options = rp.get_registration_options(email, session_id="session")
+                    options = rp.start_registration(email, session_id="session")
                 self.assertEqual(options["attestation"], preference)
                 credential_id = bytes.fromhex(fixtures["vectors"][0]["credentialId"])
                 response = registration_json(
@@ -39,11 +39,11 @@ class TestNoneAttestation(unittest.TestCase):
                     attestation=bytes.fromhex(registration["attestationObject"]),
                 )
                 if accepted:
-                    rp.register(response, email=email, session_id="session")
+                    rp.finish_registration(response, expected_email=email, session_id="session")
                     self.assertEqual(backend.get_credential_ids_for_user(email), [credential_id])
                 else:
                     with self.assertRaisesRegex(AttestationError, "None attestation is disabled"):
-                        rp.register(response, email=email, session_id="session")
+                        rp.finish_registration(response, expected_email=email, session_id="session")
 
     def test_none_requires_policy_and_empty_statement(self) -> None:
         fixtures = json.loads((Path(__file__).parent / "fixtures/webauthn-3.json").read_text())
@@ -57,16 +57,16 @@ class TestNoneAttestation(unittest.TestCase):
                     allow_none_attestation=enabled,
                 )
                 with patch("pywarp.rp.secrets.token_bytes", return_value=bytes.fromhex(registration["challenge"])):
-                    rp.get_registration_options("user@example.org", session_id="session")
+                    rp.start_registration("user@example.org", session_id="session")
                 obj = cbor2.loads(bytes.fromhex(registration["attestationObject"]))
                 obj["attStmt"] = statement
                 with self.assertRaises(VerificationError):
-                    rp.register(
+                    rp.finish_registration(
                         registration_json(
                             bytes.fromhex(fixtures["vectors"][0]["credentialId"]),
                             client_data=bytes.fromhex(registration["clientDataJSON"]),
                             attestation=cbor2.dumps(obj),
                         ),
-                        email="user@example.org",
+                        expected_email="user@example.org",
                         session_id="session",
                     )

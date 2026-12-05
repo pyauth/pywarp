@@ -55,16 +55,16 @@ class Passkeys(ViewSet):
             exc = ValidationError({"detail": "Passkey verification failed. Start again."})
         return super().handle_exception(exc)
 
-    def register_options(self, request: Request) -> Response:
+    def start_registration(self, request: Request) -> Response:
         email = email_from(request)
         if User.objects.filter(Q(username__iexact=email) | Q(email__iexact=email)).exists():
             raise EmailTaken()
-        options = manager.get_registration_options(email, session_id=session_id(request))
+        options = manager.start_registration(email, session_id=session_id(request))
         if options["excludeCredentials"]:
             raise EmailTaken()
         return Response(options)
 
-    def register(self, request: Request) -> Response:
+    def finish_registration(self, request: Request) -> Response:
         email = email_from(request)
         with transaction.atomic():
             try:
@@ -76,18 +76,18 @@ class Passkeys(ViewSet):
                 raise EmailTaken()
             if backend.get_credential_ids_for_user(email):
                 raise EmailTaken()
-            result = manager.register(request.data, email=email, session_id=session_id(request))
-        return Response(result)
+            identity = manager.finish_registration(request.data, expected_email=email, session_id=session_id(request))
+        return Response(identity)
 
-    def authenticate_options(self, request: Request) -> Response:
+    def start_authentication(self, request: Request) -> Response:
         email = email_from(request)
         ids = backend.get_credential_ids_for_user(email)
         if not ids:
             raise ValidationError({"detail": "No passkey is registered for this email."})
-        return Response(manager.get_authentication_options(email, session_id=session_id(request), credential_ids=ids))
+        return Response(manager.start_authentication(email, session_id=session_id(request), credential_ids=ids))
 
-    def authenticate(self, request: Request) -> Response:
-        result = manager.verify(request.data, session_id=session_id(request))
+    def finish_authentication(self, request: Request) -> Response:
+        result = manager.finish_authentication(request.data, session_id=session_id(request))
         user = User.objects.filter(username=result["email"], is_active=True).first()
         if user is None:
             raise PermissionDenied("Account unavailable.")
@@ -98,8 +98,8 @@ class Passkeys(ViewSet):
 urlpatterns = [
     path("", TemplateView.as_view(template_name="index.html")),
     path("logout/", LogoutView.as_view(), name="logout"),
-    path("webauthn/register/options", Passkeys.as_view({"post": "register_options"})),
-    path("webauthn/register", Passkeys.as_view({"post": "register"})),
-    path("webauthn/authenticate/options", Passkeys.as_view({"post": "authenticate_options"})),
-    path("webauthn/authenticate", Passkeys.as_view({"post": "authenticate"})),
+    path("webauthn/register/options", Passkeys.as_view({"post": "start_registration"})),
+    path("webauthn/register", Passkeys.as_view({"post": "finish_registration"})),
+    path("webauthn/authenticate/options", Passkeys.as_view({"post": "start_authentication"})),
+    path("webauthn/authenticate", Passkeys.as_view({"post": "finish_authentication"})),
 ]

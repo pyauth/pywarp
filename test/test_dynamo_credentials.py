@@ -65,7 +65,7 @@ class TestDynamoCredentials(unittest.TestCase):
                 patch.object(self.model, "update") as update_user,
                 patch.object(self.backend.ChallengeModel, "save", autospec=True) as save,
             ):
-                options = rp.get_authentication_options(self.email, session_id="session")
+                options = rp.start_authentication(self.email, session_id="session")
                 self.assertNotIn("allowCredentials", options)
                 read.assert_called_once_with(self.email, consistent_read=True)
                 update_user.assert_not_called()

@@ -19,7 +19,7 @@ from django.test import Client, TestCase  # noqa: E402
 from django.urls import include, path  # noqa: E402
 from rest_framework.request import Request  # noqa: E402
 
-from pywarp import Credential, RelyingPartyManager, VerifiedAssertion  # noqa: E402
+from pywarp import Credential, CredentialIdentity, RelyingPartyManager  # noqa: E402
 from pywarp.django import ceremony_urls  # noqa: E402
 from test import MemoryBackend, authentication_json, make_ec_credential, registration_json  # noqa: E402
 
@@ -28,7 +28,7 @@ def enrollment_email(request: Request) -> str:
     return str(request.user.get_username())
 
 
-def sign_in(request: Request, *, assertion: VerifiedAssertion) -> None:
+def sign_in(request: Request, *, assertion: CredentialIdentity) -> None:
     login(request, get_user_model().objects.get(username=assertion["email"]))
 
 
@@ -81,9 +81,13 @@ class DjangoIntegrationTests(TestCase):
         key, private_key = make_ec_credential(key_id)
         rp_hash = hashlib.sha256(b"example.org").digest()
         response = registration_response(registration["challenge"], key=key)
-        self.assertEqual(
-            self.client.post(register, response, content_type="application/json").json(), {"registered": True}
-        )
+        identity = {
+            "email": self.email,
+            "user_handle": registration["user"]["id"],
+            "credential_id": response["id"],
+            "public_key_algorithm": -7,
+        }
+        self.assertEqual(self.client.post(register, response, content_type="application/json").json(), identity)
         self.assertEqual(self.client.post(register, response, content_type="application/json").status_code, 400)
         self.client.logout()
         options = self.client.post(authenticate + "/options", {"email": self.email}, content_type="application/json")
@@ -109,7 +113,7 @@ class DjangoIntegrationTests(TestCase):
         assertion = signed_assertion(0x05)
         self.assertEqual(public.post(authenticate, assertion, content_type="application/json").status_code, 400)
         verified = self.client.post(authenticate, assertion, content_type="application/json")
-        self.assertEqual(verified.json()["email"], self.email)
+        self.assertEqual(verified.json(), identity)
         self.assertEqual(self.client.session["_auth_user_id"], str(user.pk))
         self.assertEqual(self.client.post(authenticate, assertion, content_type="application/json").status_code, 400)
         self.assertEqual(self.backend.sign_counts[self.email, key_id], 1)

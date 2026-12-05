@@ -68,6 +68,10 @@ class CredentialStorageBackend:
         """Add a key atomically, enforcing credential ID uniqueness within the account."""
         raise NotImplementedError()
 
+    def add_initial_credential_for_user(self, email: str, *, credential: Credential, sign_count: int) -> None:
+        """Add the first credential atomically, raising CredentialError if the account has any credentials."""
+        raise NotImplementedError()
+
     def replace_credential_for_user(
         self, email: str, *, credential: Credential, expected_credential_id: bytes, sign_count: int
     ) -> None:
@@ -188,6 +192,11 @@ class DynamoBackend(CredentialStorageBackend):
     def add_credential_for_user(self, email: str, *, credential: Credential, sign_count: int) -> None:
         self._write_credential(email, credential=credential, expected_credential_id=None, sign_count=sign_count)
 
+    def add_initial_credential_for_user(self, email: str, *, credential: Credential, sign_count: int) -> None:
+        self._write_credential(
+            email, credential=credential, expected_credential_id=None, sign_count=sign_count, initial=True
+        )
+
     def replace_credential_for_user(
         self, email: str, *, credential: Credential, expected_credential_id: bytes, sign_count: int
     ) -> None:
@@ -198,7 +207,13 @@ class DynamoBackend(CredentialStorageBackend):
         )
 
     def _write_credential(
-        self, email: str, *, credential: Credential, expected_credential_id: bytes | None, sign_count: int
+        self,
+        email: str,
+        *,
+        credential: Credential,
+        expected_credential_id: bytes | None,
+        sign_count: int,
+        initial: bool = False,
     ) -> None:
         from pynamodb.exceptions import UpdateError
         from pynamodb.expressions.operand import Path
@@ -212,7 +227,9 @@ class DynamoBackend(CredentialStorageBackend):
         user = model(email)
         credentials = Path(model.credentials)
         destination = credentials[credential.id.hex()]
-        condition = destination.does_not_exist()
+        condition: Condition = destination.does_not_exist()
+        if initial:
+            condition = credentials == {}
         actions: list[Action] = [
             destination.set({"public_key": bytes(credential.public_key), "sign_count": sign_count})
         ]

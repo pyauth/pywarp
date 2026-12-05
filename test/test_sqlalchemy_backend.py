@@ -60,6 +60,26 @@ class TestSQLAlchemyBackend(CeremonyBackendContract, unittest.TestCase):
         with self.assertRaises(CredentialError):
             self.backend.get_credential_for_user("other@example.org", credential_id=b"sibling")
 
+    def test_only_one_public_signup_can_enroll_for_an_email(self) -> None:
+        barrier = Barrier(2)
+
+        def enroll(key_id: bytes) -> bool:
+            credential, _ = make_ec_credential(key_id)
+            barrier.wait()
+            try:
+                self.backend.add_initial_credential_for_user(self.email, credential=credential, sign_count=0)
+            except CredentialError:
+                return False
+            return True
+
+        with ThreadPoolExecutor(2) as pool:
+            results = list(pool.map(enroll, [b"first", b"competing"]))
+        self.assertCountEqual(results, [True, False])
+        (winner,) = self.backend.get_credential_ids_for_user(self.email)
+        self.assertIn(winner, (b"first", b"competing"))
+        other_credential, _ = make_ec_credential(winner)
+        self.backend.add_initial_credential_for_user("other@example.org", credential=other_credential, sign_count=0)
+
     def test_expired_challenges_remain_until_maintenance(self) -> None:
         expired = Challenge.for_session(bytes(32), session_id="tab", purpose="registration")
         live = Challenge.for_session(b"x" * 32, session_id="tab", purpose="registration")

@@ -271,6 +271,65 @@ From a checkout, install the documentation dependencies and build the HTML site:
     python -m pip install ".[docs]"
     make docs
 
+Django and Django REST Framework
+--------------------------------
+
+Install the Django REST Framework adapter with ``pip install "pywarp[django]"``.
+It provides ceremony views for projects using Django authentication, CSRF middleware, and
+server-side sessions. Configure the relying party with your application's credential storage
+backend and mount the views in your URL configuration.
+
+.. code-block:: python
+
+    from django.urls import include, path
+    from pywarp import RelyingPartyManager
+    from pywarp.django import ceremony_urls
+    from .accounts import credential_backend, enrollment_email, sign_in
+
+    rp = RelyingPartyManager("My site", rp_id="login.example.org", credential_storage_backend=credential_backend,
+                             require_user_verification=True)
+    routes = ceremony_urls(rp, enrollment_email=enrollment_email, on_verified=sign_in)
+    urlpatterns = [path("webauthn/", include(routes))]
+
+Implement ``enrollment_email(request)`` to authorize passkey enrollment and return the authenticated
+user's unique, verified email. The callback runs on both registration routes. Implement
+``sign_in(request, *, assertion)`` to resolve the verified ``assertion["email"]``, check your login
+policy and establish a Django login. An application that permits email changes or reuse must migrate
+or remove the corresponding WebAuthn account before assigning the address to someone else.
+
+All four endpoints accept JSON POSTs with Django's CSRF token in ``X-CSRFToken``. Send an empty
+object to ``register/options``, or an object containing ``email`` to ``authenticate/options``. Submit
+the browser's ``credential.toJSON()`` result directly to ``register`` or ``authenticate``. The manager
+owns WebAuthn verification and can also be used directly when the application supplies custom
+attestation settings, PRF inputs, or a credential allowlist.
+
+Deploying the Django example
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+The standalone WSGI app in ``examples/django`` includes a browser interface. Its
+``passkeys`` app contains the example's ORM storage backend, models, and migrations.
+Run these commands from the repository root on a POSIX host.
+
+.. code-block:: sh
+
+    python -m pip install ".[django]" gunicorn
+    cd examples/django
+    export DJANGO_SECRET_KEY="$(python -c 'import secrets; print(secrets.token_urlsafe(48))')"
+    export PYWARP_RP_ID=login.example.org
+    python manage.py migrate
+    gunicorn wsgi:application --bind 127.0.0.1:8000
+
+Persist the secret in your deployment settings and place the service behind HTTPS on your chosen
+hostname. Set ``PYWARP_ORIGIN`` if the public HTTPS origin includes a non-default port. Set ``DJANGO_DB``
+to a persistent SQLite file path when running in a container.
+
+Enter an unused email and select **Register**. Follow the prompt on a FIDO2 YubiKey with a PIN
+or use Apple Touch ID. The demo creates the Django user and saves the passkey in one transaction.
+A second registration for that email returns an error. Select **Sign in** and enter the same email.
+The server sends the registered credential IDs to the browser so a roaming security key also
+works in a fresh browser session. Each ceremony requests and checks user verification. The email
+serves as an account name. Mailbox verification is a separate application policy.
+
 Authors
 -------
 * Andrey Kislyuk

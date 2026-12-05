@@ -1,0 +1,49 @@
+<!doctype html>
+<html lang="en">
+<head><meta charset="utf-8"><title>Security key or Touch ID</title></head>
+<body><main>
+  <h1>Security key or Touch ID</h1>
+  {% if user.is_authenticated %}
+    <p>Signed in as {{ user.username }}</p>
+    <form method="post" action="{% url 'logout' %}">{% csrf_token %}<button>Sign out</button></form>
+  {% else %}
+    <form id="passkeys">{% csrf_token %}
+      <label>Email <input type="email" name="email" autocomplete="username" maxlength="150" required></label>
+      <button value="register">Register</button>
+      <button value="authenticate">Sign in</button>
+    </form>
+  {% endif %}
+  <p role="status" id="status"></p>
+</main>
+<script>
+  const status = document.getElementById("status");
+  async function post(path, data) {
+    const response = await fetch("/webauthn/" + path, {
+      method: "POST",
+      headers: {"Content-Type": "application/json", "X-CSRFToken": document.querySelector("[name=csrfmiddlewaretoken]").value},
+      body: JSON.stringify(data)
+    });
+    const body = await response.json().catch(() => ({}));
+    if (!response.ok) throw new Error(body.detail || body[0] || "Request failed (" + response.status + ").");
+    return body;
+  }
+  document.getElementById("passkeys")?.addEventListener("submit", async (event) => {
+    event.preventDefault();
+    try {
+      const email = event.currentTarget.elements.email.value.trim().toLowerCase();
+      if (event.submitter.value === "register") {
+        const options = await post("register/options", {email});
+        const publicKey = PublicKeyCredential.parseCreationOptionsFromJSON(options);
+        const credential = await navigator.credentials.create({publicKey});
+        await post("register", {...credential.toJSON(), email});
+        status.textContent = "Registered. Select Sign in to use your security key or Touch ID.";
+      } else {
+        const options = await post("authenticate/options", {email});
+        const publicKey = PublicKeyCredential.parseRequestOptionsFromJSON(options);
+        const credential = await navigator.credentials.get({publicKey});
+        await post("authenticate", credential.toJSON());
+        location.reload();
+      }
+    } catch (error) { status.textContent = error.message; }
+  });
+</script></body></html>

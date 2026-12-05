@@ -36,10 +36,14 @@ Documentation = "https://pyauth.github.io/pywarp/"
 "Change Log" = "https://github.com/pyauth/pywarp/blob/main/Changes.rst"
 
 [project.optional-dependencies]
+django = ["Django >= 5.2, < 7", "djangorestframework >= 3.16, < 4"]
 dynamodb = ["pynamodb >= 6.1.0, < 7"]
 fastapi = ["fastapi >= 0.100", "pydantic >= 2", "sqlalchemy >= 2"]
 tests = [
     "build",
+    "django-stubs",
+    "djangorestframework-stubs",
+    "pywarp[django]",
     "coverage",
     "mypy",
     "httpx",
@@ -64,7 +68,7 @@ source = "vcs"
 version-file = "pywarp/version.py"
 
 [tool.hatch.build.targets.sdist]
-exclude = ["/examples"]
+exclude = ["/examples", "/test/test_django_example.py"]
 
 [tool.ruff]
 line-length = 120
@@ -76,3 +80,8 @@ ignore = ["F401"]
 [tool.mypy]
 strict = true
 files = ["pywarp", "test"]
+mypy_path = ["test", "examples/django"]
+plugins = ["mypy_django_plugin.main", "mypy_drf_plugin.main"]
+
+[tool.django-stubs]
+django_settings_module = "django_settings"

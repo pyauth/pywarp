@@ -68,7 +68,7 @@ source = "vcs"
 version-file = "pywarp/version.py"
 
 [tool.hatch.build.targets.sdist]
-exclude = ["/examples"]
+exclude = ["/examples", "/test/test_django_example.py"]
 
 [tool.ruff]
 line-length = 120
@@ -80,7 +80,7 @@ ignore = ["F401"]
 [tool.mypy]
 strict = true
 files = ["pywarp", "test"]
-mypy_path = "test"
+mypy_path = ["test", "examples/django"]
 plugins = ["mypy_django_plugin.main", "mypy_drf_plugin.main"]
 
 [tool.django-stubs]

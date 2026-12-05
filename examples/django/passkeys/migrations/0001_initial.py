@@ -1,7 +1,7 @@
 import django.db.models.deletion
 from django.db import migrations, models
 
-import pywarp.django.models
+from passkeys.models import new_user_handle
 
 
 class Migration(migrations.Migration):
@@ -14,7 +14,7 @@ class Migration(migrations.Migration):
             name="Account",
             fields=[
                 ("email", models.CharField(max_length=254, primary_key=True, serialize=False)),
-                ("user_handle", models.BinaryField(default=pywarp.django.models.new_user_handle)),
+                ("user_handle", models.BinaryField(default=new_user_handle)),
             ],
         ),
         migrations.CreateModel(

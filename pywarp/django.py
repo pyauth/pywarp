@@ -1,3 +1,5 @@
+"""Django REST Framework routes for WebAuthn registration and sign-in."""
+
 from collections.abc import Callable
 from secrets import token_urlsafe
 from typing import Protocol

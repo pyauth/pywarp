@@ -10,6 +10,7 @@ from django.urls import path
 from django.utils.decorators import method_decorator
 from django.views.decorators.csrf import csrf_protect
 from django.views.generic import TemplateView
+from passkeys.backend import DjangoBackend
 from rest_framework import serializers
 from rest_framework.exceptions import APIException, PermissionDenied, ValidationError
 from rest_framework.parsers import JSONParser
@@ -18,7 +19,6 @@ from rest_framework.response import Response
 from rest_framework.viewsets import ViewSet
 
 from pywarp import RelyingPartyManager, VerificationError
-from pywarp.django.backend import DjangoBackend
 
 backend = DjangoBackend()
 manager = RelyingPartyManager(

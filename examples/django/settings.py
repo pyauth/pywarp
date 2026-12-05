@@ -13,7 +13,7 @@ INSTALLED_APPS = [
     "django.contrib.contenttypes",
     "django.contrib.sessions",
     "rest_framework",
-    "pywarp.django",
+    "passkeys",
 ]
 MIDDLEWARE = [
     "django.middleware.security.SecurityMiddleware",

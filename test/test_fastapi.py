@@ -62,6 +62,9 @@ class TestFastAPI(unittest.IsolatedAsyncioTestCase):
             httpx.AsyncClient(transport=asgi, base_url=origin) as browser,
             httpx.AsyncClient(transport=asgi, base_url=origin) as other_browser,
         ):
+            unknown = await browser.post("/webauthn/authenticate/options", json={"email": email})
+            self.assertEqual(unknown.status_code, 400)
+            self.assertEqual(unknown.json(), {"detail": "No security key is registered for this email."})
             start = await browser.post("/webauthn/register/options", json={"email": email})
             self.assertEqual(start.status_code, 200)
             options = start.json()

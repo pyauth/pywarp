@@ -79,11 +79,13 @@ def create_app() -> FastAPI:
     @app.post("/webauthn/authenticate/options")
     def authentication_options(email: Email, *, request: Request) -> dict[str, object]:
         credential_ids = backend.get_credential_ids_for_user(email)
+        if not credential_ids:
+            raise HTTPException(status_code=400, detail="No security key is registered for this email.")
         return dict(
             rp.get_authentication_options(
                 email,
                 session_id=session_id(request),
-                credential_ids=credential_ids or None,
+                credential_ids=credential_ids,
                 require_user_verification=True,
             )
         )

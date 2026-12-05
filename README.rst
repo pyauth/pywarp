@@ -22,7 +22,8 @@ WebAuthn/U2F adds protection against phishing attacks.
 PyWARP implements the *Relying Party* component of WebAuthn. A Relying Party is a server-side application that instructs
 the browser (user agent) to use WebAuthn APIs to authenticate its users.
 
-The repository's ``examples`` directory contains deployable WebAuthn applications.
+To see an example of PyWARP in action, check the ``examples`` directory. Two demos are included: an
+`AWS Chalice <https://github.com/aws/chalice>`_ app and a `Flask <https://github.com/pallets/flask>`_ app.
 
 In addition to reading the `WebAuthn standard <https://www.w3.org/TR/webauthn-3/>`_, we recommend that implementers read
 the `OWASP Authentication Cheat Sheet <https://www.owasp.org/index.php/Authentication_Cheat_Sheet>`_ and
@@ -91,6 +92,41 @@ See `RFC 9964 §5 <https://www.rfc-editor.org/rfc/rfc9964.html#section-5>`_ and 
 
 Storage backends
 ----------------
+
+Your application is presumably using an application server like uWSGI, a database backend like MySQL, PostgreSQL or
+MongoDB, and maybe a framework like Flask or Django to tie them together. PyWARP makes no assumptions about your
+database, schema, or model. Instead, it provides an abstract class (``pywarp.backends.CredentialStorageBackend``)
+representing an interface for storing and retrieving WebAuthn credential data for your users.
+
+To deploy PyWARP, declare a subclass of ``CredentialStorageBackend``. In your subclass, implement bindings to your
+database, then pass an instance of your subclass to ``pywarp.RelyingPartyManager(credential_storage_backend=...)``:
+
+.. code-block:: python
+
+    from pywarp import RelyingPartyManager, Credential
+    from pywarp.backends import CredentialStorageBackend
+
+    class MyDBBackend(CredentialStorageBackend):
+        def __init__(self, ...):
+            self.database_client = ...
+
+        def get_credential_by_email(self, email):
+            user_record = self.database_client.get(email)
+            return Credential(credential_id=user_record["cred_id"],
+                              credential_public_key=user_record["cred_pub_key"])
+
+        def save_credential_for_user(self, email, credential):
+            self.database_client.update(email, {"cred_id": credential.credential_id,
+                                                "cred_pub_key": bytes(credential.public_key)})
+
+        def save_challenge_for_user(self, email, challenge, type):
+            self.database_client.update(email, {type + "challenge": challenge})
+
+        def get_challenge_for_user(self, email, type):
+            user_record = self.database_client.get(email)
+            return user_record[type + "challenge"]
+
+    my_rp = RelyingPartyManager(credential_storage_backend=MyDBBackend(...), ...)
 
 Pass a ``pywarp.backends.CredentialStorageBackend`` instance to ``RelyingPartyManager``.
 The manager issues independent challenges, binds them to the browser session and ceremony,

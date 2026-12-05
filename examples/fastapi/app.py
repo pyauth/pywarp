@@ -3,16 +3,20 @@
 import os
 import secrets
 from pathlib import Path
+from typing import Annotated
 from urllib.parse import urlsplit
 
-from fastapi import Body, FastAPI, Request, Response
-from fastapi.responses import FileResponse
+from fastapi import Body, FastAPI, HTTPException, Request
+from fastapi.responses import FileResponse, JSONResponse
 from sqlalchemy import create_engine
 from starlette.middleware.sessions import SessionMiddleware
 
-from pywarp import RelyingPartyManager, VerifiedAssertion
-from pywarp.fastapi import WebAuthnRouter
+from pywarp import RelyingPartyManager
+from pywarp.exceptions import CredentialError, VerificationError
+from pywarp.fastapi import AuthenticationCredential, RegistrationCredential
 from pywarp.sqlalchemy import SQLAlchemyBackend
+
+Email = Annotated[str, Body(embed=True, min_length=1, max_length=320)]
 
 
 def create_app() -> FastAPI:
@@ -30,11 +34,12 @@ def create_app() -> FastAPI:
         rp_id=rp_id,
         expected_origins=[origin],
         credential_storage_backend=backend,
-        new_accounts_only=True,
-        require_user_verification=True,
-        require_resident_key=True,
     )
     backend.metadata.create_all(engine)
+    with engine.begin() as connection:
+        connection.exec_driver_sql(
+            "CREATE UNIQUE INDEX IF NOT EXISTS demo_one_key_per_email ON pywarp_credential (email)"
+        )
     app = FastAPI()
     app.add_middleware(
         SessionMiddleware,
@@ -50,17 +55,45 @@ def create_app() -> FastAPI:
             value = request.session["session_id"] = secrets.token_urlsafe(32)
         return value
 
-    def signup_email(email: str = Body(embed=True, min_length=1, max_length=320)) -> str:
-        return email
+    def check_signup_email(email: str) -> None:
+        if backend.get_credential_ids_for_user(email):
+            raise HTTPException(status_code=409, detail="This email is already registered. Select Sign in.")
 
-    def sign_in(assertion: VerifiedAssertion, *, request: Request, response: Response) -> None:
+    @app.exception_handler(VerificationError)
+    async def ceremony_failed(request: Request, exc: VerificationError) -> JSONResponse:
+        return JSONResponse(status_code=400, content={"detail": "WebAuthn ceremony failed"})
+
+    @app.post("/webauthn/register/options")
+    def registration_options(email: Email, *, request: Request) -> dict[str, object]:
+        check_signup_email(email)
+        return rp.get_registration_options(email, session_id=session_id(request), require_user_verification=True)
+
+    @app.post("/webauthn/register")
+    def register(credential: RegistrationCredential, *, email: Email, request: Request) -> dict[str, bool]:
+        try:
+            return rp.register(credential.model_dump(), email=email, session_id=session_id(request))
+        except CredentialError:
+            check_signup_email(email)
+            raise
+
+    @app.post("/webauthn/authenticate/options")
+    def authentication_options(email: Email, *, request: Request) -> dict[str, object]:
+        credential_ids = backend.get_credential_ids_for_user(email)
+        return dict(
+            rp.get_authentication_options(
+                email,
+                session_id=session_id(request),
+                credential_ids=credential_ids or None,
+                require_user_verification=True,
+            )
+        )
+
+    @app.post("/webauthn/authenticate")
+    def authenticate(credential: AuthenticationCredential, *, request: Request) -> dict[str, object]:
+        assertion = rp.verify(credential.model_dump(), session_id=session_id(request))
         request.session.clear()
         request.session["email"] = assertion["email"]
-
-    app.include_router(
-        WebAuthnRouter(rp, session_id=session_id, enrollment_email=signup_email, on_sign_in=sign_in),
-        prefix="/webauthn",
-    )
+        return dict(assertion)
 
     @app.get("/")
     def index() -> FileResponse:

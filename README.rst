@@ -180,9 +180,11 @@ start it with a trusted localhost TLS certificate and a session signing secret::
 
 Open ``https://localhost:8443``, enter an email as your account identifier, and select
 **Register**. Follow the prompt on a CTAP2/FIDO2 YubiKey with a PIN or use Apple Touch ID
-to create a discoverable passkey. Select **Sign in** with the same email and approve the
-authenticator prompt. The demo accepts one passkey per account and starts a signed session
-after successful sign-in. For deployment, set ``PYWARP_ORIGIN`` to the public HTTPS origin.
+to create a credential. Select **Sign in** with the same email and approve the authenticator
+prompt. The demo sends the registered credential ID to the browser so security keys can
+sign in with a non-discoverable credential. Its SQLite database accepts one credential
+per email. Successful sign-in starts a signed session. For deployment, set
+``PYWARP_ORIGIN`` to the public HTTPS origin.
 
 Example: Chalice app
 --------------------

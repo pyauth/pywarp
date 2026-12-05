@@ -12,7 +12,7 @@ from backend_contract import CeremonyBackendContract
 from pynamodb.exceptions import DeleteError, VerboseClientError
 
 from pywarp import CertificateTrust, Credential, RelyingPartyManager, VerificationError
-from pywarp.backends import Challenge, ChallengeAccount, DynamoBackend
+from pywarp.backends import AccountSnapshot, Challenge, DynamoBackend
 from pywarp.util import b64url_decode, b64url_encode
 from test import MemoryBackend, authentication_json, registration_json
 
@@ -135,7 +135,7 @@ class TestChallenges(unittest.TestCase):
         challenge = Challenge.for_session(bytes(32), session_id=self.session, purpose="registration")
         expires = datetime.now(timezone.utc) + timedelta(minutes=1)
         with patch.object(backend.ChallengeModel, "save", autospec=True) as save:
-            backend.save_challenge(challenge, account=ChallengeAccount(self.email), expires_at=expires)
+            backend.save_challenge(challenge, account=AccountSnapshot(self.email), expires_at=expires)
         record = save.call_args.args[0]
         self.assertEqual(record.value, challenge.value)
         self.assertEqual(record.email, self.email)

@@ -7,7 +7,7 @@ from unittest.mock import Mock
 import cbor2
 
 from pywarp import Credential, CredentialIdentity, RelyingPartyManager, VerificationError
-from pywarp.backends import ChallengeAccount, CredentialStorageBackend
+from pywarp.backends import AccountSnapshot, CredentialStorageBackend
 from pywarp.util import b64url_encode
 from test import authentication_json, registration_json
 
@@ -22,12 +22,12 @@ class TestRelyingPartyOrigins(unittest.TestCase):
 
     def setUp(self) -> None:
         self.backend = Mock(spec=CredentialStorageBackend)
-        account = ChallengeAccount(
+        account = AccountSnapshot(
             "user@example.com", credential_ids=frozenset({b"credential"}), user_handle=b"opaque handle"
         )
         self.backend.get_authentication_account.return_value = account
         self.backend.get_challenge_account.return_value = account
-        self.backend.get_user_handle.return_value = b"opaque handle"
+        self.backend.get_or_create_user_handle.return_value = b"opaque handle"
         self.backend.get_credential_ids_for_user.return_value = [b"credential"]
         self.backend.get_credential_for_user.return_value = Mock(
             spec=Credential, id=b"credential", public_key=Mock(algorithm=-7)

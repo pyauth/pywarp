@@ -43,16 +43,16 @@ def create_blueprint(
     rp: RelyingPartyManager,
     *,
     enrollment_email: Callable[[], str | None],
-    on_verified: Callable[[CredentialIdentity], None],
+    on_sign_in: Callable[[CredentialIdentity], None],
     session_id: Callable[[], str] = _session_id,
 ) -> Blueprint:
     """Build a blueprint for browser WebAuthn ceremonies under ``/webauthn``.
 
-    Supply an RP configured with the application's trusted hostname, origins and backend.
+    Supply an RP configured with the application's RP ID, allowed origins and storage backend.
     Both registration routes call ``enrollment_email`` to authorize enrollment for
     the current request. Return the authorized account email, or ``None`` to deny it.
-    After successful authentication, ``on_verified`` receives the verified account
-    and credential ID so the application can establish its login session.
+    After successful authentication, ``on_sign_in(identity)`` receives the verified ``CredentialIdentity``
+    so the application can establish its login session.
 
     By default, a random value in the Flask session binds ceremonies to a browser.
     Configure Flask's secret key, or provide a callback returning a trusted, stable
@@ -90,8 +90,8 @@ def create_blueprint(
 
     @blueprint.post("/authenticate")
     def finish_authentication() -> Response:
-        assertion = rp.finish_authentication(_json_object(), session_id=session_id())
-        on_verified(assertion)
-        return jsonify(assertion)
+        identity = rp.finish_authentication(_json_object(), session_id=session_id())
+        on_sign_in(identity)
+        return jsonify(identity)
 
     return blueprint

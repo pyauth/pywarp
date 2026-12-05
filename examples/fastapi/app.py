@@ -1,4 +1,4 @@
-"""FastAPI application demonstrating email and passkey signup and sign-in."""
+"""FastAPI application demonstrating WebAuthn signup and sign-in with an email address."""
 
 import os
 import secrets
@@ -30,7 +30,7 @@ def create_app() -> FastAPI:
     engine = create_engine(os.environ.get("DATABASE_URL", "sqlite:///pywarp-fastapi.db"))
     backend = SQLAlchemyBackend(engine)
     rp = RelyingPartyManager(
-        "Passkey example",
+        "PyWARP FastAPI demo",
         rp_id=rp_id,
         expected_origins=[origin],
         credential_storage_backend=backend,
@@ -87,15 +87,15 @@ def create_app() -> FastAPI:
     def start_authentication(email: Email, *, request: Request) -> dict[str, object]:
         credential_ids = backend.get_credential_ids_for_user(email)
         if not credential_ids:
-            raise HTTPException(status_code=400, detail="No security key is registered for this email.")
+            raise HTTPException(status_code=400, detail="No credential is registered for this email.")
         return dict(rp.start_authentication(email, session_id=session_id(request), credential_ids=credential_ids))
 
     @app.post("/webauthn/authenticate", response_model=CredentialIdentityResponse)
     def finish_authentication(credential: AuthenticationCredential, *, request: Request) -> CredentialIdentity:
-        assertion = rp.finish_authentication(credential.model_dump(), session_id=session_id(request))
+        identity = rp.finish_authentication(credential.model_dump(), session_id=session_id(request))
         request.session.clear()
-        request.session["email"] = assertion["email"]
-        return assertion
+        request.session["email"] = identity["email"]
+        return identity
 
     @app.get("/")
     def index() -> FileResponse:

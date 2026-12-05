@@ -52,7 +52,7 @@ class Passkeys(ViewSet):
 
     def handle_exception(self, exc: Exception) -> Response:
         if isinstance(exc, VerificationError):
-            exc = ValidationError({"detail": "Passkey verification failed. Start again."})
+            exc = ValidationError({"detail": "Credential verification failed. Start again."})
         return super().handle_exception(exc)
 
     def start_registration(self, request: Request) -> Response:
@@ -83,16 +83,16 @@ class Passkeys(ViewSet):
         email = email_from(request)
         ids = backend.get_credential_ids_for_user(email)
         if not ids:
-            raise ValidationError({"detail": "No passkey is registered for this email."})
+            raise ValidationError({"detail": "No credential is registered for this email."})
         return Response(manager.start_authentication(email, session_id=session_id(request), credential_ids=ids))
 
     def finish_authentication(self, request: Request) -> Response:
-        result = manager.finish_authentication(request.data, session_id=session_id(request))
-        user = User.objects.filter(username=result["email"], is_active=True).first()
+        identity = manager.finish_authentication(request.data, session_id=session_id(request))
+        user = User.objects.filter(username=identity["email"], is_active=True).first()
         if user is None:
             raise PermissionDenied("Account unavailable.")
         login(request, user)
-        return Response(result)
+        return Response(identity)
 
 
 urlpatterns = [

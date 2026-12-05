@@ -33,7 +33,14 @@ class Challenge:
 
 
 @dataclass(frozen=True)
-class ChallengeAccount:
+class AccountSnapshot:
+    """Account details for a registration or authentication challenge.
+
+    The backend saves the email, user handle, eligible credential IDs and user
+    verification requirement when the challenge is issued and returns them at
+    completion, even if the account has since changed.
+    """
+
     email: str
     credential_ids: frozenset[bytes] = frozenset()
     user_handle: bytes | None = None
@@ -51,14 +58,15 @@ class CredentialStorageBackend:
         """List the account's enrolled credential IDs. Return an empty list for a new account."""
         raise NotImplementedError()
 
-    def get_user_handle(self, email: str) -> bytes:
-        """Get or create this account's persistent opaque WebAuthn user ID (1–64 bytes)."""
+    def get_or_create_user_handle(self, email: str) -> bytes:
+        """Return the account's persistent opaque WebAuthn user handle (1–64 bytes), creating it if needed."""
         raise NotImplementedError()
 
-    def get_authentication_account(self, email: str) -> ChallengeAccount:
+    def get_authentication_account(self, email: str) -> AccountSnapshot:
         """Read the enrolled credential IDs and user handle without creating an account."""
         ids = frozenset(self.get_credential_ids_for_user(email))
-        return ChallengeAccount(email, credential_ids=ids, user_handle=self.get_user_handle(email) if ids else None)
+        user_handle = self.get_or_create_user_handle(email) if ids else None
+        return AccountSnapshot(email, credential_ids=ids, user_handle=user_handle)
 
     def get_credential_for_user(self, email: str, *, credential_id: bytes) -> Credential:
         """Return the named credential owned by the account, or raise VerificationError."""
@@ -74,7 +82,7 @@ class CredentialStorageBackend:
         """Rotate only the named key to an unused ID after the application authorizes replacement."""
         raise NotImplementedError()
 
-    def save_challenge(self, challenge: Challenge, *, account: ChallengeAccount, expires_at: datetime) -> None:
+    def save_challenge(self, challenge: Challenge, *, account: AccountSnapshot, expires_at: datetime) -> None:
         """Insert the single-use challenge, expiry and complete account snapshot atomically.
 
         Preserve the account's user handle, eligible credential IDs and resolved
@@ -82,8 +90,8 @@ class CredentialStorageBackend:
         """
         raise NotImplementedError()
 
-    def get_challenge_account(self, challenge: Challenge) -> ChallengeAccount:
-        """Return the account and UV requirement of a matching, unexpired attempt or raise VerificationError."""
+    def get_challenge_account(self, challenge: Challenge) -> AccountSnapshot:
+        """Read the snapshot saved with the matching, unexpired challenge or raise VerificationError."""
         raise NotImplementedError()
 
     def consume_challenge(self, challenge: Challenge, *, email: str) -> None:
@@ -137,7 +145,7 @@ class DynamoBackend(CredentialStorageBackend):
             read_capacity_units=1, write_capacity_units=1, wait=True, ignore_update_ttl_errors=True
         )
 
-    def get_user_handle(self, email: str) -> bytes:
+    def get_or_create_user_handle(self, email: str) -> bytes:
         model = self.UserModel
         try:
             user = model.get(email, consistent_read=True)
@@ -153,13 +161,13 @@ class DynamoBackend(CredentialStorageBackend):
     def get_credential_ids_for_user(self, email: str) -> list[bytes]:
         return list(self.get_authentication_account(email).credential_ids)
 
-    def get_authentication_account(self, email: str) -> ChallengeAccount:
+    def get_authentication_account(self, email: str) -> AccountSnapshot:
         try:
             user = self.UserModel.get(email, consistent_read=True)
         except self.UserModel.DoesNotExist:
-            return ChallengeAccount(email)
+            return AccountSnapshot(email)
         ids = frozenset(bytes.fromhex(key) for key in user.credentials.attribute_values)
-        return ChallengeAccount(email, credential_ids=ids, user_handle=user.user_handle)
+        return AccountSnapshot(email, credential_ids=ids, user_handle=user.user_handle)
 
     def get_credential_for_user(self, email: str, *, credential_id: bytes) -> Credential:
         try:
@@ -217,7 +225,7 @@ class DynamoBackend(CredentialStorageBackend):
                 raise CredentialError("The account credential changed or already exists") from exc
             raise
 
-    def save_challenge(self, challenge: Challenge, *, account: ChallengeAccount, expires_at: datetime) -> None:
+    def save_challenge(self, challenge: Challenge, *, account: AccountSnapshot, expires_at: datetime) -> None:
         self.ChallengeModel(
             challenge.value,
             session_binding=challenge.session_binding,
@@ -229,7 +237,7 @@ class DynamoBackend(CredentialStorageBackend):
             expires_at=expires_at,
         ).save(condition=self.ChallengeModel.value.does_not_exist())
 
-    def get_challenge_account(self, challenge: Challenge) -> ChallengeAccount:
+    def get_challenge_account(self, challenge: Challenge) -> AccountSnapshot:
         try:
             record = self.ChallengeModel.get(challenge.value, consistent_read=True)
         except self.ChallengeModel.DoesNotExist as exc:
@@ -240,7 +248,7 @@ class DynamoBackend(CredentialStorageBackend):
             or record.expires_at <= datetime.now(timezone.utc)
         ):
             raise ChallengeError("Invalid or expired challenge")
-        return ChallengeAccount(
+        return AccountSnapshot(
             record.email,
             credential_ids=frozenset(record.credential_ids or ()),
             user_handle=record.user_handle,

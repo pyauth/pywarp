@@ -104,7 +104,7 @@ class TestAccountEnrollment(unittest.TestCase):
             original_identity,
             {
                 "email": owner,
-                "user_handle": b64url_encode(backend.get_user_handle(owner)),
+                "user_handle": b64url_encode(backend.get_or_create_user_handle(owner)),
                 "credential_id": b64url_encode(b"original"),
                 "public_key_algorithm": -7,
             },
@@ -131,7 +131,7 @@ class TestAccountEnrollment(unittest.TestCase):
         backend.add_credential_for_user(owner, credential=second, sign_count=0)
         backend.add_credential_for_user("other@example.org", credential=other, sign_count=0)
         auth_data = struct.pack(">32sBI", hashlib.sha256(b"example.org").digest(), 1, 0)
-        expected_handle = b64url_encode(backend.get_user_handle(owner))
+        expected_handle = b64url_encode(backend.get_or_create_user_handle(owner))
         for selected_id, selected_key in zip(owner_ids, [first_key, second_key]):
             with self.subTest(selected_id=selected_id):
                 options = rp.start_authentication(owner, session_id="session", credential_ids=owner_ids)

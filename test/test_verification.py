@@ -19,7 +19,7 @@ from pywarp import (
     RelyingPartyManager,
     VerificationError,
 )
-from pywarp.backends import Challenge, ChallengeAccount, CredentialStorageBackend
+from pywarp.backends import AccountSnapshot, Challenge, CredentialStorageBackend
 from pywarp.fido.metadata import FIDOMetadataClient
 from pywarp.util import b64url_encode
 from test import authentication_json, registration_json
@@ -29,8 +29,8 @@ class TestVerification(unittest.TestCase):
     def test_invalid_registration_data_has_a_specific_error(self) -> None:
         email = "user@example.com"
         backend = Mock(spec=CredentialStorageBackend)
-        backend.get_challenge_account.return_value = ChallengeAccount(email, user_handle=b"handle")
-        backend.get_user_handle.return_value = b"handle"
+        backend.get_challenge_account.return_value = AccountSnapshot(email, user_handle=b"handle")
+        backend.get_or_create_user_handle.return_value = b"handle"
         manager = RelyingPartyManager("Example", rp_id="example.com", credential_storage_backend=backend)
         client_data = json.dumps({"type": "webauthn.create", "challenge": b64url_encode(bytes(32))}).encode()
         with self.assertRaises(ClientDataError) as invalid_json:
@@ -96,15 +96,15 @@ class TestVerification(unittest.TestCase):
         manager = RelyingPartyManager("Example", rp_id=rp_id, credential_storage_backend=backend)
         challenge = bytes(range(32))
 
-        def lookup(attempt: Challenge) -> ChallengeAccount:
+        def lookup(attempt: Challenge) -> AccountSnapshot:
             if attempt.value != challenge:
                 raise VerificationError("Unknown challenge")
-            return ChallengeAccount(
+            return AccountSnapshot(
                 "user@example.com", credential_ids=frozenset({b"id"}), user_handle=b"user@example.com"
             )
 
         backend.get_challenge_account.side_effect = lookup
-        backend.get_user_handle.return_value = b"user@example.com"
+        backend.get_or_create_user_handle.return_value = b"user@example.com"
         rp_hash = hashlib.sha256(rp_id.encode()).digest()
         email = "user@example.com"
         for ceremony in ("webauthn.create", "webauthn.get"):

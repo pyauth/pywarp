@@ -39,11 +39,11 @@ class TestFlaskBlueprint(unittest.TestCase):
             email = session.get("authorized_account")
             return email if isinstance(email, str) else None
 
-        def login(assertion: CredentialIdentity) -> None:
-            session["logged_in"] = assertion["email"]
+        def sign_in(identity: CredentialIdentity) -> None:
+            session["logged_in"] = identity["email"]
 
         rp = RelyingPartyManager("Flask test", rp_id="example.org", credential_storage_backend=backend)
-        self.app.register_blueprint(create_blueprint(rp, enrollment_email=enrollment_email, on_verified=login))
+        self.app.register_blueprint(create_blueprint(rp, enrollment_email=enrollment_email, on_sign_in=sign_in))
         self.client = self.app.test_client()
 
     def test_routes_reject_untrusted_enrollment_and_invalid_input(self) -> None:
@@ -146,7 +146,7 @@ class TestFlaskSignupExample(unittest.TestCase):
         browser = self.app.test_client()
         missing = browser.post("/webauthn/authenticate/options", json={"email": self.email})
         self.assertEqual(missing.status_code, 404)
-        self.assertIn("no registered security key", missing.get_json()["error"])
+        self.assertIn("no registered credential", missing.get_json()["error"])
         raw_id = b"demo-security-key"
         registration, private_key, user_handle = self.signup_request(browser, raw_id=raw_id)
         switched = browser.post("/webauthn/register", json={**registration, "email": "other@example.org"})

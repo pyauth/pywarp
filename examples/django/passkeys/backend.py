@@ -4,7 +4,7 @@ from django.db import DEFAULT_DB_ALIAS, IntegrityError, transaction
 from django.db.models import QuerySet
 from django.db.models.functions import Now
 
-from pywarp.backends import Challenge, ChallengeAccount, CredentialStorageBackend
+from pywarp.backends import AccountSnapshot, Challenge, CredentialStorageBackend
 from pywarp.credentials import Credential
 from pywarp.exceptions import ChallengeError, CredentialError
 
@@ -17,7 +17,7 @@ class DjangoBackend(CredentialStorageBackend):
     def __init__(self, database: str = DEFAULT_DB_ALIAS) -> None:
         self.database = database
 
-    def get_user_handle(self, email: str) -> bytes:
+    def get_or_create_user_handle(self, email: str) -> bytes:
         account, _ = Account.objects.using(self.database).get_or_create(email=email)
         return bytes(account.user_handle)
 
@@ -25,12 +25,12 @@ class DjangoBackend(CredentialStorageBackend):
         credentials = EnrolledCredential.objects.using(self.database).filter(account_id=email)
         return [bytes(value) for value in credentials.values_list("credential_id", flat=True)]
 
-    def get_authentication_account(self, email: str) -> ChallengeAccount:
+    def get_authentication_account(self, email: str) -> AccountSnapshot:
         keys = EnrolledCredential.objects.using(self.database).filter(account_id=email)
         rows = list(keys.values_list("credential_id", "account__user_handle"))
         if not rows:
-            return ChallengeAccount(email)
-        return ChallengeAccount(
+            return AccountSnapshot(email)
+        return AccountSnapshot(
             email, credential_ids=frozenset(bytes(key) for key, _ in rows), user_handle=bytes(rows[0][1])
         )
 
@@ -73,7 +73,7 @@ class DjangoBackend(CredentialStorageBackend):
         if changed != 1:
             raise CredentialError("Unknown credential for this account")
 
-    def save_challenge(self, challenge: Challenge, *, account: ChallengeAccount, expires_at: datetime) -> None:
+    def save_challenge(self, challenge: Challenge, *, account: AccountSnapshot, expires_at: datetime) -> None:
         try:
             with transaction.atomic(using=self.database):
                 PendingChallenge.objects.using(self.database).create(
@@ -97,12 +97,12 @@ class DjangoBackend(CredentialStorageBackend):
             expires_at__gt=Now(),
         )
 
-    def get_challenge_account(self, challenge: Challenge) -> ChallengeAccount:
+    def get_challenge_account(self, challenge: Challenge) -> AccountSnapshot:
         try:
             row = self._pending(challenge).get()
         except PendingChallenge.DoesNotExist as exc:
             raise ChallengeError("Invalid or expired challenge") from exc
-        return ChallengeAccount(
+        return AccountSnapshot(
             row.email,
             credential_ids=frozenset(bytes.fromhex(key) for key in row.credential_ids),
             user_handle=bytes(row.user_handle) if row.user_handle is not None else None,

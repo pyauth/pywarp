@@ -15,7 +15,7 @@ from ._cbor import MAX_FIELD_BYTES, load_cbor
 from .android import verify_android_key
 from .attestation import FIDOU2FAttestationStatement, verify_packed
 from .authenticators import AuthenticatorData
-from .backends import Challenge, ChallengeAccount, CredentialStorageBackend
+from .backends import AccountSnapshot, Challenge, CredentialStorageBackend
 from .cose import _supported_credential_algorithms
 from .exceptions import AttestationError, AuthenticatorDataError, ChallengeError, ClientDataError, CredentialError
 from .prf import PRFInputs
@@ -36,12 +36,13 @@ class _AuthenticationOptions(TypedDict, total=False):
 
 
 class CredentialIdentity(TypedDict):
-    """Identify the enrolled credential and the account that holds it.
+    """PyWARP's result identifying the credential and account after registration or authentication.
 
-    Both finish methods return this JSON-ready mapping. ``email`` identifies
-    the application account. ``user_handle`` is its opaque WebAuthn user ID.
-    The handle and ``credential_id`` are unpadded base64url strings.
-    ``public_key_algorithm`` is the integer COSE algorithm of the credential key.
+    Two credentials enrolled to one account share its ``email`` and ``user_handle``.
+    Each has its own ``credential_id``. Use the handle and credential ID to store
+    a user-chosen name for each sign-in method. Both IDs are unpadded base64url
+    strings. ``public_key_algorithm`` identifies the credential's signing algorithm
+    by its integer COSE identifier.
     """
 
     email: str
@@ -146,24 +147,26 @@ def _ascii_hostname(hostname: str) -> str:
 class RelyingPartyManager:
     """Start and finish WebAuthn registration and authentication ceremonies.
 
-    Each start method saves a challenge tied to the browser session and returns
-    options to send to the browser. Each finish method verifies the browser's
-    credential JSON against that challenge.
+    Each start method generates a fresh random challenge, saves it for this
+    session, and returns options to send to the browser. The matching finish method
+    checks the response against that challenge and returns a ``CredentialIdentity``.
 
-    Configure the RP ID and allowed web origins from trusted application settings.
-
-    Use the browser's ASCII hostname (punycode for internationalized domains).
-    The default expected origin is `https://<rp_id>`. To serve multiple origins or
-    a non-default port, provide their serialized HTTPS origins in `expected_origins`.
+    Your website is the relying party (RP). Configure ``rp_id`` with the domain
+    you want the credentials to work on. For example, a page at
+    ``https://login.example.org:8443`` can use ``login.example.org`` or its parent
+    ``example.org`` as the RP ID. Use the ASCII form for internationalized domains.
+    PyWARP also checks the origin of the page, including its scheme and port.
+    The default is ``https://<rp_id>``. Set ``expected_origins`` to the HTTPS origins
+    you serve when they differ from the default.
 
     Registration requests and accepts `none` attestation by default. Configuring
     trusted certificates or self-attestation requests direct attestation. Set
     `allow_none_attestation=True` to also accept a response without attestation
     in that configuration.
 
-    Set ``require_user_verification=True`` for passwordless sign-in to require
-    authenticator user verification for every enrollment and authentication.
-    Individual calls can also require verification when the manager default is off.
+    Set ``require_user_verification=True`` to require the authenticator to check
+    the person using it, for example with a PIN or fingerprint, during every
+    registration and authentication. Individual calls can also require this check.
     """
 
     challenge_lifetime = timedelta(seconds=60)
@@ -226,12 +229,12 @@ class RelyingPartyManager:
     def _new_challenge(self, session_id: str, *, purpose: Literal["registration", "authentication"]) -> Challenge:
         return Challenge.for_session(secrets.token_bytes(self.challenge_size), session_id=session_id, purpose=purpose)
 
-    def _requires_uv(self, requested: bool, *, account: ChallengeAccount | None = None) -> bool:
+    def _requires_uv(self, requested: bool, *, account: AccountSnapshot | None = None) -> bool:
         return (
             self.require_user_verification or requested or (account is not None and account.require_user_verification)
         )
 
-    def _save_challenge(self, challenge: Challenge, *, account: ChallengeAccount) -> None:
+    def _save_challenge(self, challenge: Challenge, *, account: AccountSnapshot) -> None:
         self.storage_backend.save_challenge(
             challenge, account=account, expires_at=datetime.now(timezone.utc) + self.challenge_lifetime
         )
@@ -248,17 +251,20 @@ class RelyingPartyManager:
         """Save a registration challenge and return creation options for the browser.
 
         Use this for signup or to add another credential to an authorized account.
-        The email identifies the account. Its enrolled credential IDs are sent
-        in ``excludeCredentials``. Set ``require_user_verification=True`` to request
-        and enforce authenticator user verification for this registration.
+        The email identifies the account. The browser can show ``display_name`` as
+        the account's name. PyWARP includes its enrolled credential IDs in
+        ``excludeCredentials`` and asks the authenticator to prefer a discoverable
+        credential (a passkey). Registration also accepts non-discoverable credentials.
+        Set ``require_user_verification=True`` to require a local user check such
+        as a PIN or fingerprint during registration.
         """
         challenge = self._new_challenge(session_id, purpose="registration")
         backend = self.storage_backend
-        user_handle = backend.get_user_handle(email)
+        user_handle = backend.get_or_create_user_handle(email)
         if not isinstance(user_handle, bytes) or not 1 <= len(user_handle) <= 64 or user_handle == email.encode():
             raise CredentialError("Enrollment requires an opaque user handle of 1 to 64 bytes")
 
-        account = ChallengeAccount(
+        account = AccountSnapshot(
             email, user_handle=user_handle, require_user_verification=self._requires_uv(require_user_verification)
         )
         selection = {"residentKey": "preferred"}
@@ -298,15 +304,17 @@ class RelyingPartyManager:
     ) -> _AuthenticationOptions:
         """Save an authentication challenge for the account and return request options for the browser.
 
-        By default, every email receives the same options apart from a fresh
-        challenge. PyWARP checks that the credential belongs to that account at sign-in.
-        Set ``require_user_verification=True`` to require the UV flag in the signed assertion.
+        By default, the browser receives no credential IDs and can offer discoverable
+        credentials. PyWARP checks that the selected credential belongs to this
+        account. Set ``require_user_verification=True`` to require the
+        authenticator to verify the user.
 
-        Once the application has established the account (for example, by checking a
-        password), it can supply credential IDs for non-discoverable security keys.
-        IDs supplied here or in per-credential PRF inputs are visible to the browser.
-        Passing an empty collection raises ``ValueError`` before a challenge is issued.
-        Omit ``credential_ids`` or pass ``None`` to use the default selection.
+        To use a non-discoverable credential, supply its ID in ``credential_ids``.
+        This exposes the supplied IDs to the browser, so use the account's enrolled
+        IDs after the application has established the account, for example with a
+        password. IDs in per-credential PRF inputs are also visible to the browser.
+        Omit ``credential_ids`` or pass ``None`` for the default. Passing an empty
+        collection raises ``ValueError`` before a challenge is issued.
 
         .. code-block:: python
 
@@ -353,7 +361,7 @@ class RelyingPartyManager:
         session_id: str,
         require_user_verification: bool = False,
     ) -> CredentialIdentity:
-        """Enroll the credential and return its identity and the account that holds it.
+        """Store the credential's ID and public key and return its account and credential identity.
 
         Pass the parsed ``credential.toJSON()`` result from the browser, the session
         ID used at the start, and the account currently authorized to enroll.
@@ -374,7 +382,7 @@ class RelyingPartyManager:
         account = backend.get_challenge_account(challenge)
         if account.email != expected_email:
             raise CredentialError("Challenge belongs to another account")
-        user_handle = backend.get_user_handle(account.email)
+        user_handle = backend.get_or_create_user_handle(account.email)
         if account.user_handle != user_handle:
             raise CredentialError("The account user handle has changed")
         fmt, auth_data, statement = _decode_attestation(attestation_object)
@@ -446,7 +454,7 @@ class RelyingPartyManager:
         expected_email: str | None = None,
         require_user_verification: bool = False,
     ) -> CredentialIdentity:
-        """Verify an assertion and return the identity of the signing credential and its account.
+        """Verify the signed authentication response (the assertion) and return a ``CredentialIdentity``.
 
         Pass the parsed ``credential.toJSON()`` result and the session ID used at
         the start. For MFA or step-up, pass the account being authorized as
@@ -475,7 +483,7 @@ class RelyingPartyManager:
             raise CredentialError("Challenge belongs to another account")
         if raw_id not in account.credential_ids:
             raise ChallengeError("Credential ID does not match the issued challenge")
-        if account.user_handle is None or account.user_handle != backend.get_user_handle(account.email):
+        if account.user_handle is None or account.user_handle != backend.get_or_create_user_handle(account.email):
             raise CredentialError("The account user handle has changed")
         if user_handle is not None and user_handle != account.user_handle:
             raise CredentialError("User handle does not match the challenge account")

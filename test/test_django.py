@@ -28,14 +28,14 @@ def enrollment_email(request: Request) -> str:
     return str(request.user.get_username())
 
 
-def sign_in(request: Request, *, assertion: CredentialIdentity) -> None:
-    login(request, get_user_model().objects.get(username=assertion["email"]))
+def sign_in(request: Request, *, identity: CredentialIdentity) -> None:
+    login(request, get_user_model().objects.get(username=identity["email"]))
 
 
 rp = RelyingPartyManager(
     "Test", rp_id="example.org", credential_storage_backend=MemoryBackend(), require_user_verification=True
 )
-urlpatterns = [path("webauthn/", include(ceremony_urls(rp, enrollment_email=enrollment_email, on_verified=sign_in)))]
+urlpatterns = [path("webauthn/", include(ceremony_urls(rp, enrollment_email=enrollment_email, on_sign_in=sign_in)))]
 
 
 def setUpModule() -> None:
@@ -104,7 +104,7 @@ class DjangoIntegrationTests(TestCase):
                 client_data=client_data,
                 auth_data=auth_data,
                 signature=private_key.sign(auth_data + hashlib.sha256(client_data).digest(), ec.ECDSA(hashes.SHA256())),
-                user_handle=self.backend.get_user_handle(self.email),
+                user_handle=self.backend.get_or_create_user_handle(self.email),
             )
 
         self.assertEqual(

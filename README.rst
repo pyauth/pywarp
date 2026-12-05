@@ -333,8 +333,9 @@ or use Apple Touch ID. Select **Sign in** with the same email and passkey. A new
 can sign in using the discoverable credential. The example uses the email as an account name.
 Mailbox verification is a separate application policy.
 
-This demo supplies the optional ``signup_account`` hook to allow anonymous registration. It
-creates a Django user with an unusable password and stores the first passkey in one transaction.
+Anonymous registration requires both the optional ``signup_account`` hook and a manager configured
+with ``new_accounts_only=True``. The demo creates a Django user with an unusable password and stores
+the first passkey in one transaction.
 Other applications can keep the default authenticated enrollment flow described above.
 
 Authors

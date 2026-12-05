@@ -2,6 +2,7 @@ import hashlib
 import json
 import os
 import struct
+from contextlib import nullcontext
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from unittest import skipUnless
@@ -18,6 +19,7 @@ django.setup()
 
 from backend_contract import CeremonyBackendContract  # noqa: E402
 from django.contrib.auth import get_user_model, login  # noqa: E402
+from django.core.exceptions import ImproperlyConfigured  # noqa: E402
 from django.core.management import call_command  # noqa: E402
 from django.test import Client, TestCase, override_settings  # noqa: E402
 from django.urls import include, path  # noqa: E402
@@ -67,6 +69,12 @@ def registration_response(challenge: str, *, key: Credential) -> dict[str, objec
 
 class DjangoIntegrationTests(TestCase):
     email = "owner@example.org"
+
+    def test_public_signup_requires_first_credential_policy(self) -> None:
+        with self.assertRaisesRegex(ImproperlyConfigured, "new_accounts_only"):
+            ceremony_urls(
+                rp, enrollment_email=enrollment_email, on_verified=sign_in, signup_account=lambda email: nullcontext()
+            )
 
     def test_browser_registration_and_login(self) -> None:
         register = "/webauthn/register"

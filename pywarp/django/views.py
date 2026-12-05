@@ -64,6 +64,8 @@ def ceremony_urls(
     email in ``enrollment_email``. Its signup context manager must claim a new
     account and commit it together with the credential, rolling both back on failure.
     """
+    if signup_account is not None and not manager.new_accounts_only:
+        raise ImproperlyConfigured("Anonymous signup requires a manager configured with new_accounts_only=True.")
 
     def registration_options(request: Request) -> object:
         return manager.get_registration_options(enrollment_email(request), session_id=_session_id(request))

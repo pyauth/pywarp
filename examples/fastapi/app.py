@@ -55,9 +55,8 @@ def create_app() -> FastAPI:
             value = request.session["session_id"] = secrets.token_urlsafe(32)
         return value
 
-    def check_signup_email(email: str) -> None:
-        if backend.get_credential_ids_for_user(email):
-            raise HTTPException(status_code=409, detail="This email is already registered. Select Sign in.")
+    def already_registered() -> HTTPException:
+        return HTTPException(status_code=409, detail="This email is already registered. Select Sign in.")
 
     @app.exception_handler(VerificationError)
     async def ceremony_failed(request: Request, exc: VerificationError) -> JSONResponse:
@@ -65,15 +64,20 @@ def create_app() -> FastAPI:
 
     @app.post("/webauthn/register/options")
     def registration_options(email: Email, *, request: Request) -> dict[str, object]:
-        check_signup_email(email)
-        return rp.get_registration_options(email, session_id=session_id(request), require_user_verification=True)
+        if backend.get_credential_ids_for_user(email):
+            raise already_registered()
+        options = rp.get_registration_options(email, session_id=session_id(request), require_user_verification=True)
+        if options["excludeCredentials"]:
+            raise already_registered()
+        return options
 
     @app.post("/webauthn/register")
     def register(credential: RegistrationCredential, *, email: Email, request: Request) -> dict[str, bool]:
         try:
             return rp.register(credential.model_dump(), email=email, session_id=session_id(request))
         except CredentialError:
-            check_signup_email(email)
+            if backend.get_credential_ids_for_user(email):
+                raise already_registered()
             raise
 
     @app.post("/webauthn/authenticate/options")

@@ -197,6 +197,68 @@ To deploy this example, run ``make -C examples/chalice`` after configuring your 
 
 See the `API documentation <https://pyauth.github.io/pywarp/>`_ for more.
 
+Flask integration
+-----------------
+
+Install ``pywarp[flask]`` to use Flask-SQLAlchemy with the WebAuthn blueprint. Initialize the manager with the
+application's configured database engine inside a Flask application context. Supply the hostname and HTTPS origin
+that the browser will use. The application owns enrollment authorization and the login session.
+
+.. code-block:: python
+
+    from flask import session
+    from pywarp import RelyingPartyManager
+    from pywarp.flask import FlaskSQLAlchemyBackend, create_blueprint
+
+    # app and db are the application's Flask and Flask-SQLAlchemy instances.
+    with app.app_context():
+        backend = FlaskSQLAlchemyBackend(db)
+        rp = RelyingPartyManager(
+            "Example", rp_id="example.org", credential_storage_backend=backend, require_user_verification=True
+        )
+
+    def enrollment_email():
+        # Set by the application's existing account-authorization flow.
+        return session.get("authorized_enrollment_email")
+
+    def login(assertion):
+        session.clear()
+        session["email"] = assertion["email"]
+
+    app.register_blueprint(create_blueprint(rp, enrollment_email=enrollment_email, on_verified=login))
+
+Create the PyWARP tables during database setup with ``FlaskSQLAlchemyBackend.metadata.create_all(db.engine)`` or include
+that metadata in your migrations. Configure Flask's ``SECRET_KEY`` and serve the app over HTTPS. The blueprint binds
+challenges to a random identifier stored in the Flask session. Applications with their own session identifiers can
+supply a ``session_id`` callback to ``create_blueprint``.
+
+All four routes accept JSON POST requests. Send ``{}`` to ``/webauthn/register/options`` and the browser credential's
+``toJSON()`` result to ``/webauthn/register``. Both routes obtain the account from ``enrollment_email``. To sign in,
+send ``{"email": "user@example.org"}`` to ``/webauthn/authenticate/options`` and the resulting browser credential to
+``/webauthn/authenticate``. The blueprint calls ``on_verified`` after successful verification.
+
+Example Flask app
+-----------------
+
+The single-account example in ``examples/flask`` enrolls a passkey for ``owner@example.org`` using an
+administrator-issued token, then signs the user in with authenticator user verification. It stores credentials
+in SQLite. From a source checkout, initialize the database and start a local HTTPS server::
+
+    python -m pip install ".[flask]"
+    export PYWARP_SECRET_KEY="$(python -c 'import secrets; print(secrets.token_hex(32))')"
+    export PYWARP_ENROLLMENT_TOKEN="$(python -c 'import secrets; print(secrets.token_urlsafe(32))')"
+    flask --app examples/flask/app.py init-db
+    flask --app examples/flask/app.py run --cert=adhoc
+
+Visit ``https://localhost:5000`` with a browser that supports WebAuthn JSON methods, accept the development
+certificate, and enter the enrollment token to register a passkey. Enter ``owner@example.org`` to sign in. Keep the
+token private because its holder can add a passkey to this account.
+
+For deployment on Unix, install ``gunicorn``, set ``PYWARP_ORIGIN`` to the public HTTPS origin, and use a persistent
+secret key and enrollment token shared by the workers. Set ``PYWARP_ACCOUNT_EMAIL`` to the enrolling account.
+For an external database, configure ``PYWARP_DATABASE_URL``, install its driver, then run the same ``init-db`` command.
+Serve the app behind an HTTPS reverse proxy with ``gunicorn --chdir examples/flask 'app:create_app()'``.
+
 Building the documentation
 --------------------------
 

@@ -47,9 +47,11 @@ tests = [
     "pywarp[fastapi]",
     "pywarp[dynamodb]",
     "ruff",
+    "pywarp[flask]",
     "wheel",
 ]
 docs = ["furo", "sphinx"]
+flask = ["Flask-SQLAlchemy >= 3.1.0"]
 
 [build-system]
 requires = ["hatchling>=1.27", "hatch-vcs"]

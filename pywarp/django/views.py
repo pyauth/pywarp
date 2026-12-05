@@ -1,5 +1,4 @@
 from collections.abc import Callable
-from contextlib import AbstractContextManager, nullcontext
 from secrets import token_urlsafe
 from typing import Protocol
 
@@ -50,7 +49,6 @@ def ceremony_urls(
     *,
     enrollment_email: Callable[[Request], str],
     on_verified: VerifiedCallback,
-    signup_account: Callable[[str], AbstractContextManager[None]] | None = None,
 ) -> list[URLPattern]:
     """Build four DRF POST routes for Django sessions, ready to mount with `include()`.
 
@@ -58,24 +56,15 @@ def ceremony_urls(
     their unique, verified email. `on_verified` receives the verified account and
     credential after sign-in. The host application's account policy applies in both
     callbacks, which may raise DRF's PermissionDenied.
-
-    For anonymous registration, configure the manager with ``new_accounts_only=True``
-    and supply ``signup_account``. The application must then validate the requested
-    email in ``enrollment_email``. Its signup context manager must claim a new
-    account and commit it together with the credential, rolling both back on failure.
     """
-    if signup_account is not None and not manager.new_accounts_only:
-        raise ImproperlyConfigured("Anonymous signup requires a manager configured with new_accounts_only=True.")
 
     def registration_options(request: Request) -> object:
         return manager.get_registration_options(enrollment_email(request), session_id=_session_id(request))
 
     def register(request: Request) -> object:
-        email = enrollment_email(request)
-        credential = _credential_json(request)
-        binding = _session_id(request)
-        with signup_account(email) if signup_account is not None else nullcontext():
-            return manager.register(credential, email=email, session_id=binding)
+        return manager.register(
+            _credential_json(request), email=enrollment_email(request), session_id=_session_id(request)
+        )
 
     def authentication_options(request: Request) -> object:
         data = _AuthenticationOptions(data=request.data)
@@ -90,7 +79,7 @@ def ceremony_urls(
     def route(pattern: str, *, handle: Callable[[Request], object], enrollment: bool = False) -> URLPattern:
         @api_view(["POST"])
         @authentication_classes([SessionAuthentication])
-        @permission_classes([IsAuthenticated] if enrollment and signup_account is None else [AllowAny])
+        @permission_classes([IsAuthenticated] if enrollment else [AllowAny])
         @parser_classes([JSONParser])
         def endpoint(request: Request) -> Response:
             # SessionAuthentication only checks CSRF automatically for authenticated users.

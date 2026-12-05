@@ -1,7 +1,7 @@
 from datetime import datetime
 
 from django.db import DEFAULT_DB_ALIAS, IntegrityError, transaction
-from django.db.models import F, QuerySet
+from django.db.models import QuerySet
 from django.db.models.functions import Now
 
 from pywarp.backends import Challenge, ChallengeAccount, CredentialStorageBackend
@@ -56,20 +56,6 @@ class DjangoBackend(CredentialStorageBackend):
         except IntegrityError as exc:
             raise CredentialError("Unable to add credential to account") from exc
 
-    def add_initial_credential_for_user(self, email: str, *, credential: Credential, sign_count: int) -> None:
-        """Enroll the account's first credential while serializing competing signup attempts."""
-        if not credential.id:
-            raise CredentialError("The credential must have an ID")
-        self.get_user_handle(email)
-        with transaction.atomic(using=self.database):
-            # A write locks the account before checking its keys on PostgreSQL and SQLite.
-            accounts = Account.objects.using(self.database).filter(pk=email)
-            if accounts.update(user_handle=F("user_handle")) != 1:
-                raise CredentialError("Account no longer exists")
-            if EnrolledCredential.objects.using(self.database).filter(account_id=email).exists():
-                raise CredentialError("Account already has an enrolled credential")
-            self.add_credential_for_user(email, credential=credential, sign_count=sign_count)
-
     def replace_credential_for_user(
         self, email: str, *, credential: Credential, expected_credential_id: bytes, sign_count: int
     ) -> None:
@@ -87,7 +73,14 @@ class DjangoBackend(CredentialStorageBackend):
         if changed != 1:
             raise CredentialError("Unknown credential for this account")
 
-    def _store_challenge(self, challenge: Challenge, *, account: ChallengeAccount, expires_at: datetime) -> None:
+    def save_challenge(
+        self,
+        challenge: Challenge,
+        *,
+        account: ChallengeAccount,
+        expires_at: datetime,
+        require_user_verification: bool = False,
+    ) -> None:
         try:
             with transaction.atomic(using=self.database):
                 PendingChallenge.objects.using(self.database).create(
@@ -97,7 +90,7 @@ class DjangoBackend(CredentialStorageBackend):
                     email=account.email,
                     credential_ids=[key.hex() for key in account.credential_ids],
                     user_handle=account.user_handle,
-                    require_user_verification=account.require_user_verification,
+                    require_user_verification=require_user_verification or account.require_user_verification,
                     expires_at=expires_at,
                 )
         except IntegrityError as exc:

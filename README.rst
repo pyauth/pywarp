@@ -292,8 +292,7 @@ Mount the routes in your URL configuration:
     from pywarp.django.views import ceremony_urls
     from .accounts import enrollment_email, sign_in
 
-    rp = RelyingPartyManager("My site", rp_id="login.example.org", credential_storage_backend=DjangoBackend(),
-                             require_user_verification=True)
+    rp = RelyingPartyManager("My site", rp_id="login.example.org", credential_storage_backend=DjangoBackend())
     routes = ceremony_urls(rp, enrollment_email=enrollment_email, on_verified=sign_in)
     urlpatterns = [path("webauthn/", include(routes))]
 
@@ -329,14 +328,11 @@ hostname. Set ``PYWARP_ORIGIN`` if the public HTTPS origin includes a non-defaul
 to a persistent SQLite file path when running in a container.
 
 Enter an unused email and select **Register**. Follow the prompt on a FIDO2 YubiKey with a PIN
-or use Apple Touch ID. Select **Sign in** with the same email and passkey. A new browser session
-can sign in using the discoverable credential. The example uses the email as an account name.
-Mailbox verification is a separate application policy.
-
-Anonymous registration requires both the optional ``signup_account`` hook and a manager configured
-with ``new_accounts_only=True``. The demo creates a Django user with an unusable password and stores
-the first passkey in one transaction.
-Other applications can keep the default authenticated enrollment flow described above.
+or use Apple Touch ID. The demo creates the Django user and saves the passkey in one transaction.
+A second registration for that email returns an error. Select **Sign in** and enter the same email.
+The server sends the registered credential IDs to the browser so a roaming security key also
+works in a fresh browser session. Each ceremony requests and checks user verification. The email
+serves as an account name. Mailbox verification is a separate application policy.
 
 Authors
 -------

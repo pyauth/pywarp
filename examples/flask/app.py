@@ -1,11 +1,12 @@
 import os
+from secrets import token_urlsafe
 from urllib.parse import urlsplit
 
-from flask import Flask, abort, render_template, request, session
+from flask import Flask, Response, jsonify, render_template, request, session
 from flask_sqlalchemy import SQLAlchemy
 
-from pywarp import RelyingPartyManager, VerifiedAssertion
-from pywarp.flask import FlaskSQLAlchemyBackend, create_blueprint
+from pywarp import CredentialError, RelyingPartyManager, VerificationError
+from pywarp.flask import FlaskSQLAlchemyBackend
 
 
 def create_app() -> Flask:
@@ -27,27 +28,79 @@ def create_app() -> Flask:
             rp_id=os.environ.get("PYWARP_RP_ID", urlsplit(origin).hostname or ""),
             expected_origins=[origin],
             credential_storage_backend=backend,
-            require_user_verification=True,
-            require_resident_key=True,
-            new_accounts_only=True,
         )
 
-    def signup_email() -> str:
-        body = request.get_json()
-        email = body.get("email") if isinstance(body, dict) else None
+    def body() -> dict[str, object]:
+        data = request.get_json(silent=True)
+        if not isinstance(data, dict):
+            raise VerificationError("Expected a JSON object")
+        return data
+
+    def submitted_email(data: dict[str, object]) -> str:
+        email = data.get("email")
         if not isinstance(email, str) or not 1 <= len(email) <= 320:
-            abort(400, description="Enter an email address")
+            raise VerificationError("Enter an email address")
         return email
 
-    def login(assertion: VerifiedAssertion) -> None:
+    def browser_session() -> str:
+        return str(session.setdefault("browser", token_urlsafe(32)))
+
+    def already_registered() -> tuple[Response, int]:
+        return jsonify(error="This email is already registered. Choose Sign in."), 409
+
+    @app.errorhandler(VerificationError)
+    def rejected(error: VerificationError) -> tuple[Response, int]:
+        return jsonify(error=str(error)), 400
+
+    @app.post("/webauthn/register/options")
+    def signup_options() -> Response | tuple[Response, int]:
+        email = submitted_email(body())
+        if backend.get_credential_ids_for_user(email):
+            return already_registered()
+        options = rp.get_registration_options(email, session_id=browser_session(), require_user_verification=True)
+        if options["excludeCredentials"]:
+            return already_registered()
+        return jsonify(options)
+
+    @app.post("/webauthn/register")
+    def signup() -> Response | tuple[Response, int]:
+        credential = body()
+        email = submitted_email(credential)
+        try:
+            return jsonify(
+                rp.register(credential, email=email, session_id=browser_session(), require_user_verification=True)
+            )
+        except CredentialError:
+            if backend.get_credential_ids_for_user(email):
+                return already_registered()
+            raise
+
+    @app.post("/webauthn/authenticate/options")
+    def login_options() -> Response | tuple[Response, int]:
+        email = submitted_email(body())
+        ids = backend.get_credential_ids_for_user(email)
+        if not ids:
+            return jsonify(error="This email has no registered security key. Choose Register."), 404
+        return jsonify(
+            rp.get_authentication_options(
+                email, session_id=browser_session(), credential_ids=ids, require_user_verification=True
+            )
+        )
+
+    @app.post("/webauthn/authenticate")
+    def login() -> Response:
+        assertion = rp.verify(body(), session_id=browser_session(), require_user_verification=True)
         session.clear()
         session["email"] = assertion["email"]
-
-    app.register_blueprint(create_blueprint(rp, enrollment_email=signup_email, on_verified=login))
+        return jsonify(assertion)
 
     @app.cli.command("init-db")
     def init_db() -> None:
-        backend.metadata.create_all(db.engine)
+        with db.engine.begin() as connection:
+            backend.metadata.create_all(connection)
+            connection.exec_driver_sql(
+                "CREATE UNIQUE INDEX IF NOT EXISTS demo_signup_email ON pywarp_credential (email)"
+            )
 
     @app.get("/")
     def index() -> str:

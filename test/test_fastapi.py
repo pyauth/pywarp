@@ -47,31 +47,34 @@ class TestFastAPI(unittest.IsolatedAsyncioTestCase):
         raw_id = b"example-passkey"
         credential, private_key = make_ec_credential(raw_id)
         rp_hash = hashlib.sha256(b"example.org").digest()
+
+        def signup_body(challenge: str, *, key_id: bytes, public_key: bytes) -> dict[str, object]:
+            client_data = json.dumps({"type": "webauthn.create", "challenge": challenge, "origin": origin}).encode()
+            attested = struct.pack(">32sBI16sH", rp_hash, 0x45, 0, bytes(16), len(key_id)) + key_id + public_key
+            registration = registration_json(
+                key_id,
+                client_data=client_data,
+                attestation=cbor2.dumps({"fmt": "none", "attStmt": {}, "authData": attested}),
+            )
+            return {"email": email, "credential": registration}
+
         async with (
             httpx.AsyncClient(transport=asgi, base_url=origin) as browser,
             httpx.AsyncClient(transport=asgi, base_url=origin) as other_browser,
         ):
+            unknown = await browser.post("/webauthn/authenticate/options", json={"email": email})
+            self.assertEqual(unknown.status_code, 400)
+            self.assertEqual(unknown.json(), {"detail": "No security key is registered for this email."})
             start = await browser.post("/webauthn/register/options", json={"email": email})
             self.assertEqual(start.status_code, 200)
             options = start.json()
             self.assertEqual(options["user"]["name"], email)
-            self.assertEqual(options["authenticatorSelection"]["residentKey"], "required")
+            self.assertEqual(options["authenticatorSelection"]["residentKey"], "preferred")
             self.assertEqual(options["authenticatorSelection"]["userVerification"], "required")
             self.assertNotIn("authenticatorAttachment", options["authenticatorSelection"])
-            client_data = json.dumps(
-                {"type": "webauthn.create", "challenge": options["challenge"], "origin": origin}
-            ).encode()
-            attested = (
-                struct.pack(">32sBI16sH", rp_hash, 0x45, 0, bytes(16), len(raw_id))
-                + raw_id
-                + bytes(credential.public_key)
-            )
-            registration = registration_json(
-                raw_id,
-                client_data=client_data,
-                attestation=cbor2.dumps({"fmt": "none", "attStmt": {}, "authData": attested}),
-            )
-            signup = {"email": email, "credential": registration}
+            other_start = await other_browser.post("/webauthn/register/options", json={"email": email})
+            self.assertEqual(other_start.status_code, 200)
+            signup = signup_body(options["challenge"], key_id=raw_id, public_key=bytes(credential.public_key))
             denied = await other_browser.post("/webauthn/register", json=signup)
             self.assertEqual(denied.status_code, 400)
             switched = await browser.post("/webauthn/register", json={**signup, "email": "other@example.org"})
@@ -79,13 +82,21 @@ class TestFastAPI(unittest.IsolatedAsyncioTestCase):
             registered = await browser.post("/webauthn/register", json=signup)
             self.assertEqual(registered.json(), {"registered": True})
             duplicate = await other_browser.post("/webauthn/register/options", json={"email": email})
-            self.assertEqual(duplicate.status_code, 400)
-            self.assertNotIn("excludeCredentials", duplicate.json())
+            self.assertEqual(duplicate.status_code, 409)
+            self.assertIn("already registered", duplicate.json()["detail"])
+            second_id = b"second-key"
+            second_key, _ = make_ec_credential(second_id)
+            competing = signup_body(
+                other_start.json()["challenge"], key_id=second_id, public_key=bytes(second_key.public_key)
+            )
+            rejected = await other_browser.post("/webauthn/register", json=competing)
+            self.assertEqual(rejected.status_code, 409)
+            self.assertEqual(rejected.json(), duplicate.json())
 
             signin = await other_browser.post("/webauthn/authenticate/options", json={"email": email})
             options = signin.json()
             self.assertEqual(options["userVerification"], "required")
-            self.assertNotIn("allowCredentials", options)
+            self.assertEqual(options["allowCredentials"], [{"type": "public-key", "id": b64url_encode(raw_id)}])
             client_data = json.dumps(
                 {"type": "webauthn.get", "challenge": options["challenge"], "origin": origin}
             ).encode()

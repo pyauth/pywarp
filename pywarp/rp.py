@@ -10,6 +10,7 @@ from urllib.parse import urlsplit
 
 import cbor2
 
+from ._cbor import MAX_FIELD_BYTES, load_cbor
 from .android import verify_android_key
 from .attestation import FIDOU2FAttestationStatement, verify_packed
 from .authenticators import AuthenticatorData
@@ -78,6 +79,8 @@ def _credential_bytes(fields: Mapping[str, object], *, member: str) -> bytes:
     value = fields.get(member)
     if not isinstance(value, str):
         raise CredentialError(f"Expected a base64url string for {member}")
+    if len(value) > (4 * MAX_FIELD_BYTES + 2) // 3:
+        raise CredentialError(f"{member} exceeds the size limit")
     try:
         return _decode_base64url(value)
     except ValueError as exc:
@@ -99,7 +102,7 @@ def _credential_response(credential: Mapping[str, object]) -> tuple[bytes, Mappi
 def _decode_attestation(data: bytes) -> tuple[str, bytes, dict[str, object]]:
     stream = BytesIO(data)
     try:
-        obj = cbor2.load(stream, allow_duplicate_keys=False, allow_indefinite=False)
+        obj = load_cbor(stream, max_bytes=MAX_FIELD_BYTES, string_keys_only=True)
     except cbor2.CBORDecodeError as exc:
         raise AttestationError("Invalid CBOR attestation object") from exc
     if stream.read(1) or not isinstance(obj, dict):

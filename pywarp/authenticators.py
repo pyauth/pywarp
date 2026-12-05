@@ -3,6 +3,7 @@ from io import BytesIO
 
 import cbor2
 
+from ._cbor import MAX_EXTENSION_BYTES, MAX_FIELD_BYTES, load_cbor
 from .credentials import Credential
 from .exceptions import AuthenticatorDataError
 
@@ -12,6 +13,8 @@ class AuthenticatorData:
         self.raw_auth_data = auth_data
         if len(auth_data) < 37:
             raise AuthenticatorDataError("Incomplete authenticator data")
+        if len(auth_data) > MAX_FIELD_BYTES:
+            raise AuthenticatorDataError("Authenticator data exceeds the size limit")
         self.rp_id_hash: bytes
         self.signature_counter: int
         self.rp_id_hash, flag_byte, self.signature_counter = struct.unpack(">32s1sI", auth_data[:37])
@@ -42,7 +45,7 @@ class AuthenticatorData:
             self.credential = Credential(credential_id, credential_public_key=remaining)
         if self.extension_data_included:
             try:
-                extensions = cbor2.load(remaining, allow_duplicate_keys=False, allow_indefinite=False)
+                extensions = load_cbor(remaining, max_bytes=MAX_EXTENSION_BYTES)
             except cbor2.CBORDecodeError as exc:
                 raise AuthenticatorDataError("Invalid authenticator extensions") from exc
             if not isinstance(extensions, dict) or not all(isinstance(key, str) for key in extensions):

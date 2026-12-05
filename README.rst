@@ -22,8 +22,10 @@ WebAuthn/U2F adds protection against phishing attacks.
 PyWARP implements the *Relying Party* component of WebAuthn. A Relying Party is a server-side application that instructs
 the browser (user agent) to use WebAuthn APIs to authenticate its users.
 
-To see an example of PyWARP in action, check the ``examples`` directory. Two demos are included: an
-`AWS Chalice <https://github.com/aws/chalice>`_ app and a `Flask <https://github.com/pallets/flask>`_ app.
+The `Django <https://github.com/pyauth/pywarp/tree/main/examples/django>`__,
+`FastAPI <https://github.com/pyauth/pywarp/tree/main/examples/fastapi>`__, and
+`Flask <https://github.com/pyauth/pywarp/tree/main/examples/flask>`__ demos show how to register and sign in
+with an email address and a security key or Touch ID.
 
 In addition to reading the `WebAuthn standard <https://www.w3.org/TR/webauthn-3/>`_, we recommend that implementers read
 the `OWASP Authentication Cheat Sheet <https://www.owasp.org/index.php/Authentication_Cheat_Sheet>`_ and
@@ -40,38 +42,6 @@ PyWARP requires Python 3.10 or later.
 
 PyWARP depends on `cryptography <https://github.com/pyca/cryptography>`_, which in turn requires OpenSSL and CFFI. See
 the `cryptography installation docs <https://cryptography.io/en/latest/installation/>`_ for more details.
-
-Synopsis
---------
-
-.. code-block:: python
-
-    from pywarp import RelyingPartyManager, Credential
-    # Using DynamoDB as an example. See "storage backends" below for other databases.
-    from pywarp.backends import DynamoBackend
-
-    rp_id = "myapp.example.com"  # This must match the origin domain of your app, as seen by the browser.
-    rp = RelyingPartyManager("PyWARP demo", rp_id=rp_id, credential_storage_backend=DynamoBackend())
-
-    # Get options for navigator.credentials.create() - pass these to your frontend when registering a user
-    opts = rp.get_registration_options(email=str)
-
-    # Run the protocol in https://www.w3.org/TR/webauthn-3/#sctn-registering-a-new-credential,
-    # then call the credential storage backend to store the credential public key.
-    rp.register(attestation_object=bytes, client_data_json=bytes, email=bytes)
-
-    # Get options for navigator.credentials.get() - pass these to your frontend when logging in a user
-    opts = rp.get_authentication_options(email=str)
-
-    # Run the protocol in https://www.w3.org/TR/webauthn-3/#sctn-verifying-assertion,
-    # calling the credential storage backend to retrieve the credential public key.
-    # If no exception is raised, proceed with user login.
-    rp.verify(authenticator_data=bytes, client_data_json=bytes, signature=bytes, user_handle=bytes, raw_id=bytes,
-              email=bytes)
-
-See `examples/chalice/app.py <https://github.com/pyauth/pywarp/blob/main/examples/chalice/app.py>`_ and
-`examples/chalice/chalicelib/index.html <https://github.com/pyauth/pywarp/blob/main/examples/chalice/chalicelib/index.html>`_
-(frontend) for a complete example.
 
 ML-DSA credentials
 ------------------
@@ -185,18 +155,6 @@ prompt. The demo sends the registered credential ID to the browser so security k
 sign in with a non-discoverable credential. Its SQLite database accepts one credential
 per email. Successful sign-in starts a signed session. For deployment, set
 ``PYWARP_ORIGIN`` to the public HTTPS origin.
-
-Example: Chalice app
---------------------
-
-The Chalice app example (in the ``examples/chalice`` directory) can be deployed as an
-`AWS Lambda <https://aws.amazon.com/lambda/>`_ application when used with conventional AWS account credentials
-(configured via ``aws configure`` in the `AWS CLI <https://aws.amazon.com/cli/>`_). This example uses
-`DynamoDB <https://aws.amazon.com/dynamodb/>`_ as a storage backend.
-
-To deploy this example, run ``make -C examples/chalice`` after configuring your AWS CLI credentials.
-
-See the `API documentation <https://pyauth.github.io/pywarp/>`_ for more.
 
 Flask integration
 -----------------

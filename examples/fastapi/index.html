@@ -16,11 +16,9 @@
 </main>
 <script>
   const status = document.querySelector("#status");
-  async function post(route, data, signupEmail) {
-    const headers = {"Content-Type": "application/json"};
-    if (signupEmail) headers["X-Signup-Email"] = signupEmail;
+  async function post(route, data) {
     const response = await fetch("/webauthn/" + route, {
-      method: "POST", headers, body: JSON.stringify(data)
+      method: "POST", headers: {"Content-Type": "application/json"}, body: JSON.stringify(data)
     });
     const result = await response.json();
     if (!response.ok) throw new Error(typeof result.detail === "string" ? result.detail : "Request failed (" + response.status + ")");
@@ -31,10 +29,10 @@
     const email = document.querySelector("#email").value;
     try {
       if (event.submitter?.value === "register") {
-        const options = await post("register/options", {}, email);
+        const options = await post("register/options", {email});
         const publicKey = PublicKeyCredential.parseCreationOptionsFromJSON(options);
         const credential = await navigator.credentials.create({publicKey});
-        await post("register", credential.toJSON(), email);
+        await post("register", {email, credential: credential.toJSON()});
         status.textContent = "Passkey registered for " + options.user.name + ". You can now sign in.";
       } else {
         const options = await post("authenticate/options", {email});

@@ -5,7 +5,7 @@ import secrets
 from pathlib import Path
 from urllib.parse import urlsplit
 
-from fastapi import FastAPI, Header, Request, Response
+from fastapi import Body, FastAPI, Request, Response
 from fastapi.responses import FileResponse
 from sqlalchemy import create_engine
 from starlette.middleware.sessions import SessionMiddleware
@@ -50,8 +50,8 @@ def create_app() -> FastAPI:
             value = request.session["session_id"] = secrets.token_urlsafe(32)
         return value
 
-    def signup_email(x_signup_email: str = Header(min_length=1, max_length=320)) -> str:
-        return x_signup_email
+    def signup_email(email: str = Body(embed=True, min_length=1, max_length=320)) -> str:
+        return email
 
     def sign_in(assertion: VerifiedAssertion, *, request: Request, response: Response) -> None:
         request.session.clear()

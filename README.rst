@@ -171,19 +171,18 @@ assertion to the application's synchronous session callback.
   bound to the completed ceremony.
 
 The ``examples/fastapi`` app uses SQLite and a signed session cookie. From a checkout,
-start it with a trusted localhost TLS certificate and two independent secrets::
+start it with a trusted localhost TLS certificate and a session signing secret::
 
     python -m pip install ".[fastapi]" -r examples/fastapi/requirements.txt
-    export PYWARP_ENROLLMENT_TOKEN="$(openssl rand -hex 32)"
     export PYWARP_SESSION_SECRET="$(openssl rand -hex 32)"
     uvicorn --app-dir examples/fastapi app:create_app --factory --port 8443 \
         --ssl-certfile cert.pem --ssl-keyfile key.pem
 
-Open ``https://localhost:8443`` and enter the enrollment token to register a passkey for
-``user@example.org``. Sign in with that email and approve the authenticator prompt.
-The server requires user verification and establishes a login session from the verified assertion.
-For deployment, set ``PYWARP_ORIGIN`` to the public HTTPS origin and ``PYWARP_EMAIL`` to the
-authorized enrollment account.
+Open ``https://localhost:8443``, enter an email as your account identifier, and select
+**Register**. Follow the prompt on a CTAP2/FIDO2 YubiKey with a PIN or use Apple Touch ID
+to create a discoverable passkey. Select **Sign in** with the same email and approve the
+authenticator prompt. The demo accepts one passkey per account and starts a signed session
+after successful sign-in. For deployment, set ``PYWARP_ORIGIN`` to the public HTTPS origin.
 
 Example: Chalice app
 --------------------

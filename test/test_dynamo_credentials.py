@@ -88,6 +88,18 @@ class TestDynamoCredentials(unittest.TestCase):
         self.assertEqual(append.kwargs["actions"], [entry.set({"public_key": self.sibling_key, "sign_count": 7})])
         self.assertEqual(str(append.kwargs["condition"]), str(entry.does_not_exist()))
 
+    def test_first_enrollment_requires_an_empty_credential_map(self) -> None:
+        credential = Credential(self.first_id, credential_public_key=self.first_key)
+        with patch.object(self.model, "update") as update:
+            self.backend.add_initial_credential_for_user(self.email, credential=credential, sign_count=0)
+        _, write = update.call_args_list
+        names: dict[str, str] = {}
+        values: dict[str, object] = {}
+        condition = write.kwargs["condition"].serialize(names, values)
+        self.assertEqual(condition, "#0 = :0")
+        self.assertEqual(names, {"credentials": "#0"})
+        self.assertEqual(values, {":0": {"M": {}}})
+
     def test_replace_checks_source_and_destination_in_one_write(self) -> None:
         replacement = Credential(b"new", credential_public_key=self.sibling_key)
         credentials = Path(self.model.credentials)

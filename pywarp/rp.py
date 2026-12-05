@@ -274,12 +274,17 @@ class RelyingPartyManager:
         Once the application has established the account (for example, by checking a
         password), it can supply credential IDs for non-discoverable security keys.
         IDs supplied here or in per-credential PRF inputs are visible to the browser.
+        Passing an empty collection raises ``ValueError`` before a challenge is issued.
+        Omit ``credential_ids`` or pass ``None`` to use the default selection.
 
         .. code-block:: python
 
            ids = backend.get_credential_ids_for_user(email)
-           options = rp.get_authentication_options(email, session_id=session_id, credential_ids=ids)
+           if ids:
+               options = rp.get_authentication_options(email, session_id=session_id, credential_ids=ids)
         """
+        if credential_ids is not None and not credential_ids:
+            raise ValueError("credential_ids must contain at least one credential ID")
         backend = self.storage_backend
         challenge = Challenge.for_session(
             secrets.token_bytes(self.challenge_size), session_id=session_id, purpose="authentication"
@@ -293,7 +298,7 @@ class RelyingPartyManager:
         if credential_ids is None and prf is not None and prf.eval_by_credential:
             credential_ids = prf.eval_by_credential.keys()
         account = backend.get_authentication_account(email)
-        if credential_ids:
+        if credential_ids is not None:
             options["allowCredentials"] = _credential_descriptors(credential_ids)
             account = ChallengeAccount(
                 email,

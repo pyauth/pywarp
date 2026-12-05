@@ -68,6 +68,17 @@ class TestAssertionIdentity(unittest.TestCase):
                         with self.assertRaisesRegex(VerificationError, "issued challenge"):
                             self.authenticate(data, self.credential_id, self.private_key)
 
+    def test_empty_credential_ids_do_not_issue_a_challenge(self) -> None:
+        per_credential = PRFInputs(eval_by_credential={self.credential_id: PRFValues(b"example")})
+        with patch.object(self.backend, "get_authentication_account") as lookup:
+            for prf in (None, per_credential):
+                with self.subTest(prf=prf), self.assertRaisesRegex(ValueError, "credential_ids"):
+                    self.rp.get_authentication_options(
+                        self.account, session_id=self.session, credential_ids=[], prf=prf
+                    )
+            lookup.assert_not_called()
+        self.assertFalse(self.backend.challenges)
+
     def test_unknown_email_attempt_cannot_authenticate_after_enrollment(self) -> None:
         email = "new@example.com"
         options = self.rp.get_authentication_options(email, session_id=self.session)

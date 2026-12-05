@@ -293,7 +293,8 @@ Mount the routes in your URL configuration:
     from pywarp.django.views import ceremony_urls
     from .accounts import enrollment_email, sign_in
 
-    rp = RelyingPartyManager("My site", rp_id="login.example.org", credential_storage_backend=DjangoBackend())
+    rp = RelyingPartyManager("My site", rp_id="login.example.org", credential_storage_backend=DjangoBackend(),
+                             require_user_verification=True)
     routes = ceremony_urls(rp, enrollment_email=enrollment_email, on_verified=sign_in)
     urlpatterns = [path("webauthn/", include(routes))]
 

@@ -26,6 +26,7 @@ manager = RelyingPartyManager(
     rp_id=settings.PYWARP_RP_ID,
     expected_origins=[settings.PYWARP_ORIGIN],
     credential_storage_backend=backend,
+    require_user_verification=True,
 )
 
 
@@ -58,9 +59,7 @@ class Passkeys(ViewSet):
         email = email_from(request)
         if User.objects.filter(Q(username__iexact=email) | Q(email__iexact=email)).exists():
             raise EmailTaken()
-        options = manager.get_registration_options(
-            email, session_id=session_id(request), require_user_verification=True
-        )
+        options = manager.get_registration_options(email, session_id=session_id(request))
         if options["excludeCredentials"]:
             raise EmailTaken()
         return Response(options)
@@ -77,12 +76,7 @@ class Passkeys(ViewSet):
                 raise EmailTaken()
             if backend.get_credential_ids_for_user(email):
                 raise EmailTaken()
-            result = manager.register(
-                request.data,
-                email=email,
-                session_id=session_id(request),
-                require_user_verification=True,
-            )
+            result = manager.register(request.data, email=email, session_id=session_id(request))
         return Response(result)
 
     def authenticate_options(self, request: Request) -> Response:
@@ -90,14 +84,10 @@ class Passkeys(ViewSet):
         ids = backend.get_credential_ids_for_user(email)
         if not ids:
             raise ValidationError({"detail": "No passkey is registered for this email."})
-        return Response(
-            manager.get_authentication_options(
-                email, session_id=session_id(request), credential_ids=ids, require_user_verification=True
-            )
-        )
+        return Response(manager.get_authentication_options(email, session_id=session_id(request), credential_ids=ids))
 
     def authenticate(self, request: Request) -> Response:
-        result = manager.verify(request.data, session_id=session_id(request), require_user_verification=True)
+        result = manager.verify(request.data, session_id=session_id(request))
         user = User.objects.filter(username=result["email"], is_active=True).first()
         if user is None:
             raise PermissionDenied("Account unavailable.")

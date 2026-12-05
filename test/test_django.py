@@ -40,7 +40,9 @@ def sign_in(request: Request, *, assertion: VerifiedAssertion) -> None:
 
 
 backend = DjangoBackend()
-rp = RelyingPartyManager("Test", rp_id="example.org", credential_storage_backend=backend)
+rp = RelyingPartyManager(
+    "Test", rp_id="example.org", credential_storage_backend=backend, require_user_verification=True
+)
 urlpatterns = [path("webauthn/", include(ceremony_urls(rp, enrollment_email=enrollment_email, on_verified=sign_in)))]
 
 
@@ -78,6 +80,7 @@ class DjangoIntegrationTests(TestCase):
         )
         registration = options.json()
         self.assertEqual(registration["user"]["name"], self.email)
+        self.assertEqual(registration["authenticatorSelection"]["userVerification"], "required")
         key_id = b"test-credential"
         key, private_key = make_ec_credential(key_id)
         rp_hash = hashlib.sha256(b"example.org").digest()
@@ -89,18 +92,25 @@ class DjangoIntegrationTests(TestCase):
         self.client.logout()
         options = self.client.post(authenticate + "/options", {"email": self.email}, content_type="application/json")
         self.assertNotIn("allowCredentials", options.json())
+        self.assertEqual(options.json()["userVerification"], "required")
         client_data = json.dumps(
             {"type": "webauthn.get", "origin": "https://example.org", "challenge": options.json()["challenge"]}
         ).encode()
 
-        auth_data = struct.pack(">32sBI", rp_hash, 0x05, 1)
-        assertion = authentication_json(
-            key_id,
-            client_data=client_data,
-            auth_data=auth_data,
-            signature=private_key.sign(auth_data + hashlib.sha256(client_data).digest(), ec.ECDSA(hashes.SHA256())),
-            user_handle=backend.get_user_handle(self.email),
+        def signed_assertion(flags: int) -> dict[str, object]:
+            auth_data = struct.pack(">32sBI", rp_hash, flags, 1)
+            return authentication_json(
+                key_id,
+                client_data=client_data,
+                auth_data=auth_data,
+                signature=private_key.sign(auth_data + hashlib.sha256(client_data).digest(), ec.ECDSA(hashes.SHA256())),
+                user_handle=backend.get_user_handle(self.email),
+            )
+
+        self.assertEqual(
+            self.client.post(authenticate, signed_assertion(0x01), content_type="application/json").status_code, 400
         )
+        assertion = signed_assertion(0x05)
         self.assertEqual(public.post(authenticate, assertion, content_type="application/json").status_code, 400)
         verified = self.client.post(authenticate, assertion, content_type="application/json")
         self.assertEqual(verified.json()["email"], self.email)

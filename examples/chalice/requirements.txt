@@ -1,5 +1,0 @@
-PyJWT >= 2.15.1
-cbor2 >= 6.3.0, < 7
-cryptography >= 50.0.2
-requests >= 2.34.2, < 3
-pynamodb >= 6.1.0, < 7

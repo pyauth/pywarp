@@ -16,7 +16,7 @@ from passkeys.backend import DjangoBackend
 from passkeys.models import EnrolledCredential
 
 from pywarp import CredentialError
-from pywarp.backends import Challenge, ChallengeAccount
+from pywarp.backends import AccountSnapshot, Challenge
 from pywarp.util import b64url_encode
 from test import authentication_json, make_ec_credential
 
@@ -48,7 +48,7 @@ class DjangoSignupDemoTests(TestCase):
         registered = self.client.post(self.register, response, content_type="application/json")
         identity = {
             "email": self.email,
-            "user_handle": b64url_encode(DjangoBackend().get_user_handle(self.email)),
+            "user_handle": b64url_encode(DjangoBackend().get_or_create_user_handle(self.email)),
             "credential_id": response["id"],
             "public_key_algorithm": -7,
         }
@@ -101,7 +101,7 @@ class DjangoBackendTests(CeremonyBackendContract, TestCase):
     backend = DjangoBackend()
 
     def test_purge_expired_challenges(self) -> None:
-        account = ChallengeAccount("owner@example.org")
+        account = AccountSnapshot("owner@example.org")
         pending = Challenge.for_session(b"a" * 32, session_id="first", purpose="registration")
         expired = Challenge.for_session(b"b" * 32, session_id="first", purpose="registration")
         now = datetime.now(timezone.utc)

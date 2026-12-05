@@ -61,7 +61,7 @@ class CredentialIdentityResponse(BaseModel):
 class SignInHandler(Protocol):
     """Application callback that establishes a login from the verified identity."""
 
-    def __call__(self, assertion: CredentialIdentity, /, *, request: Request, response: Response) -> None: ...
+    def __call__(self, identity: CredentialIdentity, /, *, request: Request, response: Response) -> None: ...
 
 
 @contextmanager
@@ -79,8 +79,8 @@ class WebAuthnRouter(APIRouter):
     the account authorized to enroll a credential. Both registration routes call
     the account dependency, which should raise an HTTP error for unauthorized
     requests. Authentication starts with an email and completes with the browser's
-    credential JSON. The synchronous sign-in callback can use the request and
-    response to rotate a session and log in the verified account.
+    credential JSON. The synchronous ``on_sign_in`` callback receives the verified
+    ``CredentialIdentity`` and can use the request and response to establish a login session.
 
     The router runs the synchronous relying party and sign-in callback in
     FastAPI's worker pool. FastAPI resolves sync or async dependencies as usual.
@@ -131,6 +131,6 @@ class WebAuthnRouter(APIRouter):
             session: str = Depends(session_id),
         ) -> CredentialIdentity:
             with _ceremony():
-                assertion = relying_party.finish_authentication(credential.model_dump(), session_id=session)
-            on_sign_in(assertion, request=request, response=response)
-            return assertion
+                identity = relying_party.finish_authentication(credential.model_dump(), session_id=session)
+            on_sign_in(identity, request=request, response=response)
+            return identity

@@ -9,7 +9,7 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import DeclarativeBase, Mapped, Session, mapped_column
 from sqlalchemy.sql.elements import ColumnElement
 
-from .backends import Challenge, ChallengeAccount, CredentialStorageBackend
+from .backends import AccountSnapshot, Challenge, CredentialStorageBackend
 from .credentials import Credential
 from .exceptions import ChallengeError, CredentialError
 
@@ -84,7 +84,7 @@ class SQLAlchemyBackend(CredentialStorageBackend):
     def __init__(self, engine: Engine) -> None:
         self.engine = engine
 
-    def get_user_handle(self, email: str) -> bytes:
+    def get_or_create_user_handle(self, email: str) -> bytes:
         statement = select(Account.user_handle).where(Account.email == email)
         with Session(self.engine) as session:
             existing = session.scalars(statement).one_or_none()
@@ -107,7 +107,7 @@ class SQLAlchemyBackend(CredentialStorageBackend):
         with Session(self.engine) as session:
             return list(session.scalars(select(StoredCredential.credential_id).where(StoredCredential.email == email)))
 
-    def get_authentication_account(self, email: str) -> ChallengeAccount:
+    def get_authentication_account(self, email: str) -> AccountSnapshot:
         statement = (
             select(Account.user_handle, StoredCredential.credential_id)
             .outerjoin(StoredCredential, StoredCredential.email == Account.email)
@@ -115,7 +115,7 @@ class SQLAlchemyBackend(CredentialStorageBackend):
         )
         with Session(self.engine) as session:
             rows = session.execute(statement).all()
-        return ChallengeAccount(
+        return AccountSnapshot(
             email,
             user_handle=rows[0][0] if rows else None,
             credential_ids=frozenset(key_id for _, key_id in rows if key_id is not None),
@@ -131,7 +131,7 @@ class SQLAlchemyBackend(CredentialStorageBackend):
     def add_credential_for_user(self, email: str, *, credential: Credential, sign_count: int) -> None:
         if not credential.id:
             raise CredentialError("A credential ID is required")
-        self.get_user_handle(email)
+        self.get_or_create_user_handle(email)
         try:
             with self.engine.begin() as connection:
                 connection.execute(
@@ -162,7 +162,7 @@ class SQLAlchemyBackend(CredentialStorageBackend):
         except IntegrityError as exc:
             raise CredentialError("The replacement credential ID is already enrolled") from exc
 
-    def save_challenge(self, challenge: Challenge, *, account: ChallengeAccount, expires_at: datetime) -> None:
+    def save_challenge(self, challenge: Challenge, *, account: AccountSnapshot, expires_at: datetime) -> None:
         try:
             with self.engine.begin() as connection:
                 connection.execute(
@@ -190,12 +190,12 @@ class SQLAlchemyBackend(CredentialStorageBackend):
         with self.engine.begin() as connection:
             return connection.execute(statement).rowcount
 
-    def get_challenge_account(self, challenge: Challenge) -> ChallengeAccount:
+    def get_challenge_account(self, challenge: Challenge) -> AccountSnapshot:
         with Session(self.engine) as session:
             attempt = session.scalars(select(PendingChallenge).where(_valid_challenge(challenge))).one_or_none()
             if attempt is None:
                 raise ChallengeError("Invalid or expired challenge")
-            return ChallengeAccount(
+            return AccountSnapshot(
                 attempt.email,
                 credential_ids=frozenset(bytes.fromhex(key) for key in attempt.credential_ids),
                 user_handle=attempt.user_handle,

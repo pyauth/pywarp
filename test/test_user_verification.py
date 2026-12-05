@@ -11,7 +11,7 @@ from cryptography.hazmat.primitives import hashes
 from cryptography.hazmat.primitives.asymmetric import ec
 
 from pywarp import AuthenticatorDataError, RelyingPartyManager
-from pywarp.backends import Challenge, ChallengeAccount, DynamoBackend
+from pywarp.backends import AccountSnapshot, Challenge, DynamoBackend
 from pywarp.util import b64url_decode, b64url_encode
 from test import MemoryBackend, authentication_json, make_ec_credential, registration_json
 
@@ -123,7 +123,7 @@ class TestUserVerification(unittest.TestCase):
             self.assertTrue(snapshot.require_user_verification)
 
     def test_filtering_credentials_preserves_the_account_policy(self) -> None:
-        account = ChallengeAccount(self.email, credential_ids=frozenset({b"a", b"b"}), require_user_verification=True)
+        account = AccountSnapshot(self.email, credential_ids=frozenset({b"a", b"b"}), require_user_verification=True)
         with patch.object(self.backend, "get_authentication_account", return_value=account):
             options = self.rp.start_authentication(self.email, credential_ids=[b"a"], session_id=self.session)
         self.assertEqual(options["userVerification"], "required")
@@ -141,7 +141,7 @@ class TestUserVerification(unittest.TestCase):
         with patch.object(backend.ChallengeModel, "save", autospec=True) as save:
             backend.save_challenge(
                 challenge,
-                account=ChallengeAccount(self.email, require_user_verification=True),
+                account=AccountSnapshot(self.email, require_user_verification=True),
                 expires_at=datetime.now(timezone.utc) + timedelta(minutes=1),
             )
         serialized = save.call_args.args[0].serialize()

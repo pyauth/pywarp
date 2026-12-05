@@ -23,10 +23,10 @@ class _AuthenticationOptions(serializers.Serializer[dict[str, str]]):
     email = serializers.EmailField(max_length=254)
 
 
-class VerifiedCallback(Protocol):
-    """Application hook for establishing a login following WebAuthn verification."""
+class SignInHandler(Protocol):
+    """Application callback that establishes a login from the verified credential identity."""
 
-    def __call__(self, request: Request, *, assertion: CredentialIdentity) -> None: ...
+    def __call__(self, request: Request, *, identity: CredentialIdentity) -> None: ...
 
 
 def _credential_json(request: Request) -> dict[str, object]:
@@ -50,14 +50,14 @@ def ceremony_urls(
     manager: RelyingPartyManager,
     *,
     enrollment_email: Callable[[Request], str],
-    on_verified: VerifiedCallback,
+    on_sign_in: SignInHandler,
 ) -> list[URLPattern]:
     """Build four DRF POST routes for Django sessions, ready to mount with `include()`.
 
     `enrollment_email` authorizes enrollment for the authenticated user and returns
-    their unique, verified email. `on_verified` receives the verified account and
-    credential after sign-in. The host application's account policy applies in both
-    callbacks, which may raise DRF's PermissionDenied.
+    their unique, verified email. After authentication, ``on_sign_in(request, identity=identity)``
+    receives the verified ``CredentialIdentity`` so the application can establish its login session.
+    Both callbacks may raise DRF's PermissionDenied to enforce the application's account policy.
     """
 
     def start_registration(request: Request) -> object:
@@ -74,9 +74,9 @@ def ceremony_urls(
         return manager.start_authentication(data.validated_data["email"], session_id=_session_id(request))
 
     def finish_authentication(request: Request) -> object:
-        result = manager.finish_authentication(_credential_json(request), session_id=_session_id(request))
-        on_verified(request, assertion=result)
-        return result
+        identity = manager.finish_authentication(_credential_json(request), session_id=_session_id(request))
+        on_sign_in(request, identity=identity)
+        return identity
 
     def route(pattern: str, *, handle: Callable[[Request], object], enrollment: bool = False) -> URLPattern:
         @api_view(["POST"])

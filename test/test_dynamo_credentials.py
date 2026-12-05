@@ -113,7 +113,7 @@ class TestDynamoCredentials(unittest.TestCase):
                     self.email, credential=replacement, expected_credential_id=b"missing", sign_count=2
                 )
 
-    def test_get_user_handle_uses_the_winning_conditional_update(self) -> None:
+    def test_get_or_create_user_handle_uses_the_winning_conditional_update(self) -> None:
         user = self.model(self.email)
         stored = b"persisted by a concurrent request"
 
@@ -125,8 +125,8 @@ class TestDynamoCredentials(unittest.TestCase):
             patch.object(self.model, "get", return_value=user),
             patch.object(user, "update", side_effect=apply_update) as update,
         ):
-            self.assertEqual(self.backend.get_user_handle(self.email), stored)
-            self.assertEqual(self.backend.get_user_handle(self.email), stored)
+            self.assertEqual(self.backend.get_or_create_user_handle(self.email), stored)
+            self.assertEqual(self.backend.get_or_create_user_handle(self.email), stored)
             update.assert_called_once()
 
     def test_assertion_commits_counter_and_consumption_together(self) -> None:

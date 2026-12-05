@@ -6,7 +6,7 @@
 <main>
   <h1>Security key sign-in</h1>
   <p>Register your email with a FIDO2 security key such as a YubiKey with a PIN, or use Apple Touch ID.
-     Sign in with the same email and authenticator.</p>
+     To sign in, enter the same email and choose the credential you registered.</p>
   <form id="passkey">
     <label for="email">Email</label>
     <input id="email" type="email" maxlength="320" autocomplete="username" required>
@@ -39,8 +39,8 @@
         const options = await post("authenticate/options", {email});
         const publicKey = PublicKeyCredential.parseRequestOptionsFromJSON(options);
         const credential = await navigator.credentials.get({publicKey});
-        const account = await post("authenticate", credential.toJSON());
-        status.textContent = "Signed in as " + account.email;
+        const identity = await post("authenticate", credential.toJSON());
+        status.textContent = "Signed in as " + identity.email;
       }
     } catch (error) { status.textContent = error.message; }
   };

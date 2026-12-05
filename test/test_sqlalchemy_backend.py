@@ -9,7 +9,7 @@ from backend_contract import CeremonyBackendContract
 from sqlalchemy import create_engine, func, select
 
 from pywarp import ChallengeError, CredentialError
-from pywarp.backends import Challenge, ChallengeAccount
+from pywarp.backends import AccountSnapshot, Challenge
 from pywarp.sqlalchemy import Account, PendingChallenge, SQLAlchemyBackend, StoredCredential
 from test import make_ec_credential
 
@@ -27,11 +27,11 @@ class TestSQLAlchemyBackend(CeremonyBackendContract, unittest.TestCase):
         self.backend.metadata.create_all(self.engine)
 
     def test_accounts_and_rotation(self) -> None:
-        self.assertEqual(self.backend.get_authentication_account(self.email), ChallengeAccount(self.email))
+        self.assertEqual(self.backend.get_authentication_account(self.email), AccountSnapshot(self.email))
         with self.engine.connect() as connection:
             self.assertEqual(connection.scalar(select(func.count()).select_from(Account)), 0)
         with ThreadPoolExecutor(4) as pool:
-            handles = set(pool.map(self.backend.get_user_handle, [self.email] * 8))
+            handles = set(pool.map(self.backend.get_or_create_user_handle, [self.email] * 8))
         self.assertEqual(len(handles), 1)
         first, _ = make_ec_credential(b"first")
         self.backend.add_credential_for_user(self.email, credential=first, sign_count=3)
@@ -49,7 +49,7 @@ class TestSQLAlchemyBackend(CeremonyBackendContract, unittest.TestCase):
         )
         self.assertEqual(
             self.backend.get_authentication_account(self.email),
-            ChallengeAccount(
+            AccountSnapshot(
                 self.email, user_handle=handles.pop(), credential_ids=frozenset({b"sibling", b"replacement"})
             ),
         )
@@ -64,7 +64,7 @@ class TestSQLAlchemyBackend(CeremonyBackendContract, unittest.TestCase):
         expired = Challenge.for_session(bytes(32), session_id="tab", purpose="registration")
         live = Challenge.for_session(b"x" * 32, session_id="tab", purpose="registration")
         now = datetime.now(timezone.utc)
-        account = ChallengeAccount(self.email)
+        account = AccountSnapshot(self.email)
         self.backend.save_challenge(expired, account=account, expires_at=now - timedelta(minutes=1))
         self.backend.save_challenge(live, account=account, expires_at=now + timedelta(minutes=1))
         with self.assertRaises(ChallengeError):

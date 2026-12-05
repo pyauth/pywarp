@@ -14,7 +14,7 @@ from cryptography.hazmat.primitives.asymmetric import ec
 sys.path.insert(0, os.path.abspath(os.path.join(os.path.dirname(__file__), "..")))
 
 from pywarp import Credential, RelyingPartyManager, SignatureVerificationError, VerificationError  # noqa:E402
-from pywarp.backends import Challenge, ChallengeAccount, CredentialStorageBackend  # noqa:E402
+from pywarp.backends import AccountSnapshot, Challenge, CredentialStorageBackend  # noqa:E402
 from pywarp.cose import Algorithms, EC2Params, KeyTypes, Params  # noqa:E402
 from pywarp.util import b64url_encode  # noqa:E402
 
@@ -24,14 +24,14 @@ class MemoryBackend(CredentialStorageBackend):
         self.credentials: dict[str, dict[bytes, Credential]] = {}
         self.user_handles: dict[str, bytes] = {}
         self.sign_counts: dict[tuple[str, bytes], int] = {}
-        self.challenges: dict[bytes, tuple[Challenge, ChallengeAccount, datetime]] = {}
+        self.challenges: dict[bytes, tuple[Challenge, AccountSnapshot, datetime]] = {}
         self.lock = Lock()
 
     def get_credential_ids_for_user(self, email: str) -> list[bytes]:
         with self.lock:
             return list(self.credentials.get(email, {}))
 
-    def get_user_handle(self, email: str) -> bytes:
+    def get_or_create_user_handle(self, email: str) -> bytes:
         with self.lock:
             if email not in self.user_handles:
                 self.user_handles[email] = token_bytes(32)
@@ -72,7 +72,7 @@ class MemoryBackend(CredentialStorageBackend):
         self,
         challenge: Challenge,
         *,
-        account: ChallengeAccount,
+        account: AccountSnapshot,
         expires_at: datetime,
     ) -> None:
         with self.lock:
@@ -80,13 +80,13 @@ class MemoryBackend(CredentialStorageBackend):
                 raise VerificationError("Challenge already exists")
             self.challenges[challenge.value] = (challenge, account, expires_at)
 
-    def _account_for(self, challenge: Challenge) -> ChallengeAccount:
+    def _account_for(self, challenge: Challenge) -> AccountSnapshot:
         record = self.challenges.get(challenge.value)
         if record is None or record[0] != challenge or record[2] <= datetime.now(timezone.utc):
             raise VerificationError("Invalid or expired challenge")
         return record[1]
 
-    def get_challenge_account(self, challenge: Challenge) -> ChallengeAccount:
+    def get_challenge_account(self, challenge: Challenge) -> AccountSnapshot:
         with self.lock:
             return self._account_for(challenge)
 

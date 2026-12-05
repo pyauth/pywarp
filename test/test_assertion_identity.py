@@ -18,7 +18,7 @@ from pywarp import (
     SignatureVerificationError,
     VerificationError,
 )
-from pywarp.backends import Challenge, ChallengeAccount, DynamoBackend
+from pywarp.backends import AccountSnapshot, Challenge, DynamoBackend
 from pywarp.util import b64url_decode, b64url_encode
 from test import MemoryBackend, authentication_json, make_ec_credential, registration_json
 
@@ -114,7 +114,7 @@ class TestAssertionIdentity(unittest.TestCase):
         for handle in (None, b"account-handle"):
             with (
                 self.subTest(handle=handle),
-                patch.object(self.backend, "get_user_handle", return_value=b"account-handle"),
+                patch.object(self.backend, "get_or_create_user_handle", return_value=b"account-handle"),
             ):
                 registration = self.rp.start_registration(self.account, session_id=self.session)
                 user = registration["user"]
@@ -167,7 +167,7 @@ class TestAssertionIdentity(unittest.TestCase):
                     client_data=client_data,
                     auth_data=self.auth_data,
                     signature=b"",
-                    user_handle=self.backend.get_user_handle(self.account),
+                    user_handle=self.backend.get_or_create_user_handle(self.account),
                 ),
                 expected_email=self.account,
                 session_id=self.session,
@@ -204,14 +204,14 @@ class TestAssertionIdentity(unittest.TestCase):
         self.assertEqual(result["email"], self.account)
 
     def test_new_handles_are_stable_opaque_and_bounded(self) -> None:
-        handle = self.backend.get_user_handle(self.account)
-        self.assertEqual(handle, self.backend.get_user_handle(self.account))
+        handle = self.backend.get_or_create_user_handle(self.account)
+        self.assertEqual(handle, self.backend.get_or_create_user_handle(self.account))
         self.assertNotEqual(handle, self.account.encode())
-        self.assertNotEqual(handle, self.backend.get_user_handle("other@example.com"))
+        self.assertNotEqual(handle, self.backend.get_or_create_user_handle("other@example.com"))
         for invalid in (b"", b"x" * 65, self.account.encode()):
             with (
                 self.subTest(invalid=invalid),
-                patch.object(self.backend, "get_user_handle", return_value=invalid),
+                patch.object(self.backend, "get_or_create_user_handle", return_value=invalid),
                 self.assertRaises(VerificationError),
             ):
                 self.rp.start_registration(self.account, session_id=self.session)
@@ -299,7 +299,7 @@ class TestAssertionIdentity(unittest.TestCase):
     def test_user_handle_changed_since_issuance(self) -> None:
         client_data = self.issue()
         with (
-            patch.object(self.backend, "get_user_handle", return_value=b"new handle"),
+            patch.object(self.backend, "get_or_create_user_handle", return_value=b"new handle"),
             self.assertRaises(VerificationError),
         ):
             self.rp.finish_authentication(
@@ -319,7 +319,7 @@ class TestAssertionIdentity(unittest.TestCase):
             {"type": "webauthn.create", "origin": "https://" + self.rp_id, "challenge": options["challenge"]}
         ).encode()
         with (
-            patch.object(self.backend, "get_user_handle", return_value=b"new handle"),
+            patch.object(self.backend, "get_or_create_user_handle", return_value=b"new handle"),
             self.assertRaises(VerificationError),
         ):
             self.rp.finish_registration(
@@ -336,7 +336,7 @@ class TestAssertionIdentity(unittest.TestCase):
                 challenge = Challenge.for_session(
                     bytes(32), session_id=self.session, purpose="authentication" if ids else "registration"
                 )
-                account = ChallengeAccount(self.account, credential_ids=ids, user_handle=b"opaque handle")
+                account = AccountSnapshot(self.account, credential_ids=ids, user_handle=b"opaque handle")
                 with patch.object(backend.ChallengeModel, "save", autospec=True) as save:
                     backend.save_challenge(
                         challenge, account=account, expires_at=datetime.now(timezone.utc) + timedelta(minutes=1)

@@ -6,7 +6,7 @@ from secrets import token_bytes
 from typing import TYPE_CHECKING
 
 from pywarp import Credential, VerificationError
-from pywarp.backends import Challenge, ChallengeAccount, CredentialStorageBackend
+from pywarp.backends import AccountSnapshot, Challenge, CredentialStorageBackend
 from test import make_ec_credential
 
 if TYPE_CHECKING:
@@ -19,14 +19,14 @@ else:
 class CeremonyBackendContract(_Assertions):
     backend: CredentialStorageBackend
 
-    def _account_with_key(self) -> tuple[ChallengeAccount, Credential]:
+    def _account_with_key(self) -> tuple[AccountSnapshot, Credential]:
         email = "contract@example.org"
-        self.backend.get_user_handle(email)
+        self.backend.get_or_create_user_handle(email)
         credential, _ = make_ec_credential(b"first")
         self.backend.add_credential_for_user(email, credential=credential, sign_count=0)
         return self.backend.get_authentication_account(email), credential
 
-    def _issue(self, account: ChallengeAccount, *, expires_at: datetime | None = None) -> Challenge:
+    def _issue(self, account: AccountSnapshot, *, expires_at: datetime | None = None) -> Challenge:
         challenge = Challenge.for_session(token_bytes(32), session_id="browser", purpose="authentication")
         self.backend.save_challenge(
             challenge,
@@ -46,7 +46,7 @@ class CeremonyBackendContract(_Assertions):
 
         with self.assertRaises(VerificationError):
             self.backend.save_challenge(
-                first, account=ChallengeAccount("other@example.org"), expires_at=datetime.now(timezone.utc)
+                first, account=AccountSnapshot("other@example.org"), expires_at=datetime.now(timezone.utc)
             )
         self.assertEqual(account.credential_ids, frozenset({b"first"}))
         self.assertEqual(updated.credential_ids, frozenset({b"first", b"second"}))
@@ -75,7 +75,7 @@ class CeremonyBackendContract(_Assertions):
         with self.assertRaises(VerificationError):
             self.backend.consume_challenge(issued, email="other@example.org")
         other = "other@example.org"
-        self.backend.get_user_handle(other)
+        self.backend.get_or_create_user_handle(other)
         other_key, _ = make_ec_credential(b"other")
         self.backend.add_credential_for_user(other, credential=other_key, sign_count=0)
         with self.assertRaises(VerificationError):

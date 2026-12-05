@@ -201,8 +201,8 @@ class TestWebAuthn3Vectors(unittest.TestCase):
                 backend = MemoryBackend()
                 rp = self.relying_party(backend)
                 if not per_key:
-                    registration = rp.start_registration(self.email, session_id=self.session, prf=prf)
-                    self.assertEqual(registration["extensions"], {"prf": prf.as_json()})
+                    registration_options = rp.start_registration(self.email, session_id=self.session, prf=prf)
+                    self.assertEqual(registration_options["extensions"], {"prf": prf.as_json()})
                     self.assertEqual(
                         PRFOutputs.from_client_extensions({"prf": {"enabled": True}}, registration=True),
                         PRFOutputs(enabled=True),
@@ -211,7 +211,7 @@ class TestWebAuthn3Vectors(unittest.TestCase):
                 backend.add_credential_for_user(
                     self.email, credential=make_ec_credential(credential_id)[0], sign_count=0
                 )
-                assertion = rp.start_authentication(self.email, session_id=self.session, prf=prf)
+                authentication_options = rp.start_authentication(self.email, session_id=self.session, prf=prf)
                 expected: dict[str, object] = {}
                 if "eval" in inputs:
                     expected["eval"] = {k: b64url_encode(bytes.fromhex(v)) for k, v in inputs["eval"].items()}
@@ -220,7 +220,7 @@ class TestWebAuthn3Vectors(unittest.TestCase):
                         key: {k: b64url_encode(bytes.fromhex(v)) for k, v in values.items()}
                         for key, values in inputs["evalByCredential"].items()
                     }
-                self.assertEqual(json.loads(json.dumps(assertion))["extensions"]["prf"], expected)
+                self.assertEqual(json.loads(json.dumps(authentication_options))["extensions"]["prf"], expected)
                 self.assertEqual(PRFOutputs.from_client_extensions({"prf": {}}, registration=False), PRFOutputs())
                 for selected in [default, *per_key.values()]:
                     if selected is None:

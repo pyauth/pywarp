@@ -322,14 +322,20 @@ From the repository root on a POSIX host:
     export DJANGO_SECRET_KEY="$(python -c 'import secrets; print(secrets.token_urlsafe(48))')"
     export PYWARP_RP_ID=login.example.org
     python manage.py migrate
-    python manage.py shell -c 'from django.contrib.auth.models import User; from getpass import getpass; User.objects.create_user("owner@example.org", password=getpass())'
     gunicorn wsgi:application --bind 127.0.0.1:8000
 
 Persist the secret in your deployment settings and place the service behind HTTPS on your chosen
 hostname. Set ``PYWARP_ORIGIN`` if the public HTTPS origin includes a non-default port. Set ``DJANGO_DB``
-to a persistent SQLite file path when running in a container. The username is the account's verified
-email address. Sign in with the password to enroll a passkey, then sign out and select
-**Sign in with a passkey**. The example requires authenticator user verification for both ceremonies.
+to a persistent SQLite file path when running in a container.
+
+Enter an unused email and select **Register**. Follow the prompt on a FIDO2 YubiKey with a PIN
+or use Apple Touch ID. Select **Sign in** with the same email and passkey. A new browser session
+can sign in using the discoverable credential. The example uses the email as an account name.
+Mailbox verification is a separate application policy.
+
+This demo supplies the optional ``signup_account`` hook to allow anonymous registration. It
+creates a Django user with an unusable password and stores the first passkey in one transaction.
+Other applications can keep the default authenticated enrollment flow described above.
 
 Authors
 -------

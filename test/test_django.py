@@ -3,6 +3,8 @@ import json
 import os
 import struct
 from datetime import datetime, timedelta, timezone
+from pathlib import Path
+from unittest import skipUnless
 
 import cbor2
 import django
@@ -17,11 +19,11 @@ django.setup()
 from backend_contract import CeremonyBackendContract  # noqa: E402
 from django.contrib.auth import get_user_model, login  # noqa: E402
 from django.core.management import call_command  # noqa: E402
-from django.test import Client, TestCase  # noqa: E402
+from django.test import Client, TestCase, override_settings  # noqa: E402
 from django.urls import include, path  # noqa: E402
 from rest_framework.request import Request  # noqa: E402
 
-from pywarp import CredentialError, RelyingPartyManager, VerifiedAssertion  # noqa: E402
+from pywarp import Credential, CredentialError, RelyingPartyManager, VerifiedAssertion  # noqa: E402
 from pywarp.backends import Challenge, ChallengeAccount  # noqa: E402
 from pywarp.django.backend import DjangoBackend  # noqa: E402
 from pywarp.django.models import Account, EnrolledCredential  # noqa: E402
@@ -50,6 +52,19 @@ def setUpModule() -> None:
     call_command("migrate", verbosity=0)
 
 
+def registration_response(challenge: str, *, key: Credential) -> dict[str, object]:
+    assert key.id is not None
+    rp_hash = hashlib.sha256(b"example.org").digest()
+    data = struct.pack(">32sBI16sH", rp_hash, 0x45, 0, bytes(16), len(key.id)) + key.id + bytes(key.public_key)
+    return registration_json(
+        key.id,
+        client_data=json.dumps(
+            {"type": "webauthn.create", "origin": "https://example.org", "challenge": challenge}
+        ).encode(),
+        attestation=cbor2.dumps({"fmt": "none", "authData": data, "attStmt": {}}),
+    )
+
+
 class DjangoIntegrationTests(TestCase):
     email = "owner@example.org"
 
@@ -69,14 +84,7 @@ class DjangoIntegrationTests(TestCase):
         key_id = b"test-credential"
         key, private_key = make_ec_credential(key_id)
         rp_hash = hashlib.sha256(b"example.org").digest()
-        auth_data = struct.pack(">32sBI16sH", rp_hash, 0x45, 0, bytes(16), len(key_id)) + key_id + bytes(key.public_key)
-        response = registration_json(
-            key_id,
-            client_data=json.dumps(
-                {"type": "webauthn.create", "origin": "https://example.org", "challenge": registration["challenge"]}
-            ).encode(),
-            attestation=cbor2.dumps({"fmt": "none", "authData": auth_data, "attStmt": {}}),
-        )
+        response = registration_response(registration["challenge"], key=key)
         self.assertEqual(
             self.client.post(register, response, content_type="application/json").json(), {"registered": True}
         )
@@ -123,8 +131,83 @@ class DjangoIntegrationTests(TestCase):
         self.assertFalse(Account.objects.exists())
 
 
+@skipUnless((Path(__file__).resolve().parents[1] / "examples/django/urls.py").is_file(), "Requires the Django example")
+@override_settings(ROOT_URLCONF="examples.django.urls", PYWARP_RP_ID="example.org", PYWARP_ORIGIN="https://example.org")
+class DjangoSignupDemoTests(TestCase):
+    email = "signup@example.org"
+    register = "/webauthn/register"
+
+    def test_anonymous_signup_then_login_from_another_browser(self) -> None:
+        competing = Client()
+
+        def start(client: Client) -> str:
+            response = client.post(self.register + "/options", {"email": self.email}, content_type="application/json")
+            options = response.json()
+            self.assertEqual(options["authenticatorSelection"]["residentKey"], "required")
+            return str(options["challenge"])
+
+        first = start(self.client)
+        second = start(competing)
+        self.assertFalse(get_user_model().objects.exists())
+        self.assertEqual(
+            self.client.post(self.register, {"email": self.email}, content_type="application/json").status_code, 400
+        )
+        self.assertFalse(get_user_model().objects.exists())
+        key, private_key = make_ec_credential(b"winner")
+        response = registration_response(first, key=key) | {"email": self.email}
+        self.assertEqual(self.client.post(self.register, response, content_type="application/json").status_code, 200)
+        user = get_user_model().objects.get(username=self.email)
+        self.assertFalse(user.has_usable_password())
+        self.assertFalse(user.is_staff or user.is_superuser)
+        other, _ = make_ec_credential(b"other")
+        duplicate = registration_response(second, key=other) | {"email": self.email}
+        self.assertEqual(competing.post(self.register, duplicate, content_type="application/json").status_code, 403)
+        self.assertEqual(backend.get_credential_ids_for_user(self.email), [b"winner"])
+
+        login_route = "/webauthn/authenticate"
+        browser = Client()
+        options = browser.post(login_route + "/options", {"email": self.email}, content_type="application/json").json()
+        client_data = json.dumps(
+            {"type": "webauthn.get", "challenge": options["challenge"], "origin": "https://example.org"}
+        ).encode()
+        data = struct.pack(">32sBI", hashlib.sha256(b"example.org").digest(), 5, 1)
+        assertion = authentication_json(
+            b"winner",
+            client_data=client_data,
+            auth_data=data,
+            signature=private_key.sign(data + hashlib.sha256(client_data).digest(), ec.ECDSA(hashes.SHA256())),
+            user_handle=backend.get_user_handle(self.email),
+        )
+        self.assertEqual(browser.post(login_route, assertion, content_type="application/json").status_code, 200)
+        self.assertEqual(browser.session["_auth_user_id"], str(user.pk))
+
+    def test_signup_requires_csrf_and_refuses_preprovisioned_accounts(self) -> None:
+        options = self.register + "/options"
+        browser = Client(enforce_csrf_checks=True)
+        self.assertEqual(browser.post(options, {"email": self.email}, content_type="application/json").status_code, 403)
+        self.assertEqual(
+            self.client.post(options, {"email": "invalid"}, content_type="application/json").status_code, 400
+        )
+        get_user_model().objects.create(username="existing", email=self.email)
+        self.assertEqual(
+            self.client.post(options, {"email": self.email}, content_type="application/json").status_code, 403
+        )
+        self.assertFalse(EnrolledCredential.objects.exists())
+
+
 class DjangoBackendTests(CeremonyBackendContract, TestCase):
     backend = DjangoBackend()
+
+    def test_initial_credential_claim(self) -> None:
+        email = "initial@example.org"
+        first, _ = make_ec_credential(b"first")
+        other, _ = make_ec_credential(b"other")
+        self.backend.add_initial_credential_for_user(email, credential=first, sign_count=0)
+        with self.assertRaises(CredentialError):
+            self.backend.add_initial_credential_for_user(email, credential=other, sign_count=0)
+        self.assertEqual(self.backend.get_credential_ids_for_user(email), [b"first"])
+        self.backend.add_credential_for_user(email, credential=other, sign_count=0)
+        self.assertEqual(set(self.backend.get_credential_ids_for_user(email)), {b"first", b"other"})
 
     def test_purge_expired_challenges(self) -> None:
         account = ChallengeAccount("owner@example.org")

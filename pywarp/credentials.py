@@ -5,6 +5,7 @@ from cryptography.exceptions import UnsupportedAlgorithm
 from cryptography.hazmat.primitives import hashes
 from cryptography.hazmat.primitives.asymmetric import ec, ed448, ed25519, padding, rsa
 
+from ._cbor import MAX_COSE_KEY_BYTES, load_cbor
 from .cose import (
     AKPParams,
     AlgorithmCurveIds,
@@ -35,10 +36,15 @@ class CredentialPublicKey:
         stream = BytesIO(cbor_cose_key) if isinstance(cbor_cose_key, bytes) else cbor_cose_key
         start = stream.tell()
         try:
-            cose_key = cbor2.load(stream, allow_duplicate_keys=False, allow_indefinite=False)
+            # All supported COSE_Key types are flat maps with integer labels.
+            cose_key = load_cbor(stream, max_bytes=MAX_COSE_KEY_BYTES, max_depth=1)
         except cbor2.CBORDecodeError as exc:
             raise CredentialError("Invalid CBOR credential public key") from exc
-        self.cbor_cose_key = bytes(stream.getbuffer()[start : stream.tell()])
+        end = stream.tell()
+        if isinstance(cbor_cose_key, bytes) and end != len(cbor_cose_key):
+            raise CredentialError("Unexpected trailing credential public key data")
+        stream.seek(start)
+        self.cbor_cose_key = stream.read(end - start)
         if not isinstance(cose_key, dict) or any(type(label) is not int for label in cose_key):
             raise CredentialError("Expected an integer-labelled COSE public key")
         key_type = cose_key.get(Params.KTY)
@@ -77,6 +83,8 @@ class CredentialPublicKey:
                 raise CredentialError("Invalid RSA public key parameters")
             self.n = _key_bytes(cose_key, label=RSAParams.N)
             self.e = _key_bytes(cose_key, label=RSAParams.E)
+            if len(self.n) > 2048 or len(self.e) > 32:
+                raise CredentialError("RS256 modulus or public exponent exceeds the supported size")
             modulus = int.from_bytes(self.n, "big")
             if modulus.bit_length() < 2048:
                 raise CredentialError("An RS256 credential requires an RSA modulus of at least 2048 bits")

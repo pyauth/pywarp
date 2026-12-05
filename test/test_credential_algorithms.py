@@ -36,6 +36,13 @@ class TestCredentialAlgorithms(unittest.TestCase):
                 with self.assertRaisesRegex(CredentialError, "2048 bits"):
                     Credential(b"id", credential_public_key=encoded)
 
+    def test_rs256_parameter_size_limits(self) -> None:
+        for n_size, e_size in ((2049, 3), (256, 33)):
+            with self.subTest(n_size=n_size, e_size=e_size):
+                encoded = cbor2.dumps({1: 3, 3: -257, -1: bytes(n_size), -2: bytes(e_size)})
+                with self.assertRaisesRegex(CredentialError, "exceeds the supported size"):
+                    Credential(credential_public_key=encoded)
+
     def test_edwards_signatures(self) -> None:
         data = b"assertion data"
         for algorithm, curve, key in (

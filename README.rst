@@ -22,6 +22,23 @@ WebAuthn/U2F adds protection against phishing attacks.
 PyWARP implements the *Relying Party* component of WebAuthn. A Relying Party is a server-side application that instructs
 the browser (user agent) to use WebAuthn APIs to authenticate its users.
 
+**PyWARP** lets a Python web application register credentials and sign in users with
+`WebAuthn <https://www.w3.org/TR/webauthn-3/>`_. The application is the *relying party* (RP).
+It sends a challenge to the browser and verifies the response. PyWARP aims to make these
+operations straightforward to use through sensible defaults and trusted dependencies.
+
+At registration, the user's *authenticator* creates a credential with a public and a private key.
+The application stores the credential ID and public key. At sign-in, the authenticator uses the
+private key to sign data that includes the application's fresh challenge. The browser sends this
+signed response, called an *authentication assertion*, to the application. PyWARP checks the
+signature with the stored public key. The private key stays under the authenticator's control.
+
+An authenticator can be a hardware security key or a device's built-in authenticator.
+For example, a Mac can use Touch ID to verify the user before signing. A *discoverable*
+credential is one the authenticator can find for an RP without receiving its credential ID.
+Passkeys are discoverable credentials. A hardware security key can also hold non-discoverable
+credentials, which need their IDs supplied at sign-in.
+
 The `Django <https://github.com/pyauth/pywarp/tree/main/examples/django>`__,
 `FastAPI <https://github.com/pyauth/pywarp/tree/main/examples/fastapi>`__, and
 `Flask <https://github.com/pyauth/pywarp/tree/main/examples/flask>`__ demos show how to register and sign in

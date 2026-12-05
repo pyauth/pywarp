@@ -129,26 +129,11 @@ class SQLAlchemyBackend(CredentialStorageBackend):
             return Credential(credential_id, credential_public_key=record.public_key)
 
     def add_credential_for_user(self, email: str, *, credential: Credential, sign_count: int) -> None:
-        self._insert_credential(email, credential=credential, sign_count=sign_count, initial=False)
-
-    def add_initial_credential_for_user(self, email: str, *, credential: Credential, sign_count: int) -> None:
-        self._insert_credential(email, credential=credential, sign_count=sign_count, initial=True)
-
-    def _insert_credential(self, email: str, *, credential: Credential, sign_count: int, initial: bool) -> None:
         if not credential.id:
             raise CredentialError("A credential ID is required")
         self.get_user_handle(email)
         try:
             with self.engine.begin() as connection:
-                if initial:
-                    # A write to the account serializes competing sign-ups even on SQLite,
-                    # where SELECT FOR UPDATE has no effect. Read credentials after taking the lock.
-                    connection.execute(
-                        update(Account).where(Account.email == email).values(user_handle=Account.user_handle)
-                    )
-                    enrolled = select(StoredCredential.credential_id).where(StoredCredential.email == email).limit(1)
-                    if connection.scalar(enrolled) is not None:
-                        raise CredentialError("This account already has a credential")
                 connection.execute(
                     insert(StoredCredential).values(
                         email=email,
@@ -177,7 +162,14 @@ class SQLAlchemyBackend(CredentialStorageBackend):
         except IntegrityError as exc:
             raise CredentialError("The replacement credential ID is already enrolled") from exc
 
-    def _store_challenge(self, challenge: Challenge, *, account: ChallengeAccount, expires_at: datetime) -> None:
+    def save_challenge(
+        self,
+        challenge: Challenge,
+        *,
+        account: ChallengeAccount,
+        expires_at: datetime,
+        require_user_verification: bool = False,
+    ) -> None:
         try:
             with self.engine.begin() as connection:
                 connection.execute(
@@ -188,7 +180,7 @@ class SQLAlchemyBackend(CredentialStorageBackend):
                         email=account.email,
                         credential_ids=sorted(key.hex() for key in account.credential_ids),
                         user_handle=account.user_handle,
-                        require_user_verification=account.require_user_verification,
+                        require_user_verification=require_user_verification or account.require_user_verification,
                         expires_at=expires_at.astimezone(timezone.utc).replace(tzinfo=None),
                     )
                 )

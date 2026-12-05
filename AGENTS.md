@@ -2,6 +2,8 @@
 
 Ask the maintainer before narrowing the package's supported registration or authentication behavior.
 
+Ask the maintainer before introducing any new API knob, including a parameter, flag, or configuration option.
+
 ## Documentation
 
 - Write project documentation in `README.rst` and document public APIs in their Python docstrings.

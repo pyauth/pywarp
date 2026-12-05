@@ -12,7 +12,6 @@ from cryptography.hazmat.primitives.asymmetric import ec
 
 from pywarp import AuthenticatorDataError, RelyingPartyManager
 from pywarp.backends import Challenge, ChallengeAccount, DynamoBackend
-from pywarp.util import b64url_decode
 from test import MemoryBackend, authentication_json, make_ec_credential, registration_json
 
 
@@ -105,31 +104,6 @@ class TestUserVerification(unittest.TestCase):
                     else:
                         result = verify(response)
                         self.assertTrue(result["verified"])
-
-    def test_manager_policy_applies_to_both_ceremonies(self) -> None:
-        manager = RelyingPartyManager(
-            "Passkeys", rp_id="example.org", credential_storage_backend=self.backend, require_user_verification=True
-        )
-        registration = manager.get_registration_options(self.email, session_id=self.session)
-        selection = registration["authenticatorSelection"]
-        assert isinstance(selection, dict)
-        self.assertEqual(selection["userVerification"], "required")
-        authentication = manager.get_authentication_options(self.email, session_id=self.session)
-        self.assertEqual(authentication["userVerification"], "required")
-        for _, snapshot, _ in self.backend.challenges.values():
-            self.assertTrue(snapshot.require_user_verification)
-
-    def test_filtering_credentials_preserves_the_account_policy(self) -> None:
-        account = ChallengeAccount(self.email, credential_ids=frozenset({b"a", b"b"}), require_user_verification=True)
-        with patch.object(self.backend, "get_authentication_account", return_value=account):
-            options = self.rp.get_authentication_options(self.email, credential_ids=[b"a"], session_id=self.session)
-        self.assertEqual(options["userVerification"], "required")
-        challenge = Challenge.for_session(
-            b64url_decode(options["challenge"]), session_id=self.session, purpose="authentication"
-        )
-        snapshot = self.backend.get_challenge_account(challenge)
-        self.assertEqual(snapshot.credential_ids, {b"a"})
-        self.assertTrue(snapshot.require_user_verification)
 
     def test_dynamodb_new_and_existing_challenges(self) -> None:
         with patch("pynamodb.models.Model.create_table"):

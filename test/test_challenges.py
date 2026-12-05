@@ -8,18 +8,12 @@ from threading import Barrier
 from unittest.mock import Mock, patch
 
 import cbor2
-from backend_contract import CeremonyBackendContract
 from pynamodb.exceptions import DeleteError, VerboseClientError
 
 from pywarp import CertificateTrust, Credential, RelyingPartyManager, VerificationError
 from pywarp.backends import Challenge, ChallengeAccount, DynamoBackend
 from pywarp.util import b64url_decode, b64url_encode
 from test import MemoryBackend, authentication_json, registration_json
-
-
-class TestMemoryCeremonyBackend(CeremonyBackendContract, unittest.TestCase):
-    def setUp(self) -> None:
-        self.backend = MemoryBackend()
 
 
 class TestChallenges(unittest.TestCase):

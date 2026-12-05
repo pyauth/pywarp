@@ -32,7 +32,6 @@ class TestFastAPI(unittest.IsolatedAsyncioTestCase):
         from examples.fastapi.app import create_app
 
         email = "new-user@example.org"
-        signup = {"X-Signup-Email": email}
         origin = "https://example.org"
         with patch.dict(
             os.environ,
@@ -52,7 +51,7 @@ class TestFastAPI(unittest.IsolatedAsyncioTestCase):
             httpx.AsyncClient(transport=asgi, base_url=origin) as browser,
             httpx.AsyncClient(transport=asgi, base_url=origin) as other_browser,
         ):
-            start = await browser.post("/webauthn/register/options", headers=signup)
+            start = await browser.post("/webauthn/register/options", json={"email": email})
             self.assertEqual(start.status_code, 200)
             options = start.json()
             self.assertEqual(options["user"]["name"], email)
@@ -72,15 +71,14 @@ class TestFastAPI(unittest.IsolatedAsyncioTestCase):
                 client_data=client_data,
                 attestation=cbor2.dumps({"fmt": "none", "attStmt": {}, "authData": attested}),
             )
-            denied = await other_browser.post("/webauthn/register", headers=signup, json=registration)
+            signup = {"email": email, "credential": registration}
+            denied = await other_browser.post("/webauthn/register", json=signup)
             self.assertEqual(denied.status_code, 400)
-            switched = await browser.post(
-                "/webauthn/register", headers={"X-Signup-Email": "other@example.org"}, json=registration
-            )
+            switched = await browser.post("/webauthn/register", json={**signup, "email": "other@example.org"})
             self.assertEqual(switched.status_code, 400)
-            registered = await browser.post("/webauthn/register", headers=signup, json=registration)
+            registered = await browser.post("/webauthn/register", json=signup)
             self.assertEqual(registered.json(), {"registered": True})
-            duplicate = await other_browser.post("/webauthn/register/options", headers=signup)
+            duplicate = await other_browser.post("/webauthn/register/options", json={"email": email})
             self.assertEqual(duplicate.status_code, 400)
             self.assertNotIn("excludeCredentials", duplicate.json())
 

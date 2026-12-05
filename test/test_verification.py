@@ -34,8 +34,8 @@ class TestVerification(unittest.TestCase):
         manager = RelyingPartyManager("Example", rp_id="example.com", credential_storage_backend=backend)
         client_data = json.dumps({"type": "webauthn.create", "challenge": b64url_encode(bytes(32))}).encode()
         with self.assertRaises(ClientDataError) as invalid_json:
-            manager.register(
-                registration_json(b"id", client_data=b"", attestation=b""), email=email, session_id="session"
+            manager.finish_registration(
+                registration_json(b"id", client_data=b"", attestation=b""), expected_email=email, session_id="session"
             )
         self.assertIsInstance(invalid_json.exception.__cause__, json.JSONDecodeError)
 
@@ -45,9 +45,9 @@ class TestVerification(unittest.TestCase):
             ("missing member", cbor2.dumps({}), KeyError),
         ):
             with self.subTest(label=label), self.assertRaises(AttestationError) as invalid_attestation:
-                manager.register(
+                manager.finish_registration(
                     registration_json(b"id", client_data=client_data, attestation=encoded),
-                    email=email,
+                    expected_email=email,
                     session_id="session",
                 )
             self.assertIsInstance(invalid_attestation.exception.__cause__, cause)
@@ -57,9 +57,9 @@ class TestVerification(unittest.TestCase):
             cbor2.dumps({"fmt": "none", "authData": "", "attStmt": {}}),
         ):
             with self.subTest(encoded=encoded), self.assertRaises(AttestationError):
-                manager.register(
+                manager.finish_registration(
                     registration_json(b"id", client_data=client_data, attestation=encoded),
-                    email=email,
+                    expected_email=email,
                     session_id="session",
                 )
         backend.consume_challenge.assert_not_called()
@@ -67,8 +67,10 @@ class TestVerification(unittest.TestCase):
 
         backend.get_challenge_account.side_effect = OSError("database unavailable")
         with self.assertRaises(OSError) as outage:
-            manager.register(
-                registration_json(b"id", client_data=client_data, attestation=b""), email=email, session_id="session"
+            manager.finish_registration(
+                registration_json(b"id", client_data=client_data, attestation=b""),
+                expected_email=email,
+                session_id="session",
             )
         self.assertIs(outage.exception, backend.get_challenge_account.side_effect)
 
@@ -126,15 +128,15 @@ class TestVerification(unittest.TestCase):
                     with self.assertRaisesRegex(VerificationError, error):
                         if ceremony == "webauthn.create":
                             attestation = cbor2.dumps({"fmt": "fido-u2f", "authData": auth_data, "attStmt": {}})
-                            manager.register(
+                            manager.finish_registration(
                                 registration_json(b"id", client_data=client_data, attestation=attestation),
-                                email=email,
+                                expected_email=email,
                                 session_id="session",
                             )
                         else:
-                            manager.verify(
+                            manager.finish_authentication(
                                 authentication_json(b"id", client_data=client_data, auth_data=auth_data, signature=b""),
-                                email=email,
+                                expected_email=email,
                                 session_id="session",
                             )
                     backend.add_credential_for_user.assert_not_called()

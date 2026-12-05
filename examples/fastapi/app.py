@@ -11,9 +11,9 @@ from fastapi.responses import FileResponse, JSONResponse
 from sqlalchemy import create_engine
 from starlette.middleware.sessions import SessionMiddleware
 
-from pywarp import RelyingPartyManager
+from pywarp import CredentialIdentity, RelyingPartyManager
 from pywarp.exceptions import CredentialError, VerificationError
-from pywarp.fastapi import AuthenticationCredential, RegistrationCredential
+from pywarp.fastapi import AuthenticationCredential, CredentialIdentityResponse, RegistrationCredential
 from pywarp.sqlalchemy import SQLAlchemyBackend
 
 Email = Annotated[str, Body(embed=True, min_length=1, max_length=320)]
@@ -64,36 +64,38 @@ def create_app() -> FastAPI:
         return JSONResponse(status_code=400, content={"detail": "WebAuthn ceremony failed"})
 
     @app.post("/webauthn/register/options")
-    def registration_options(email: Email, *, request: Request) -> dict[str, object]:
+    def start_registration(email: Email, *, request: Request) -> dict[str, object]:
         if backend.get_credential_ids_for_user(email):
             raise already_registered()
-        options = rp.get_registration_options(email, session_id=session_id(request))
+        options = rp.start_registration(email, session_id=session_id(request))
         if options["excludeCredentials"]:
             raise already_registered()
         return options
 
-    @app.post("/webauthn/register")
-    def register(credential: RegistrationCredential, *, email: Email, request: Request) -> dict[str, bool]:
+    @app.post("/webauthn/register", response_model=CredentialIdentityResponse)
+    def finish_registration(
+        credential: RegistrationCredential, *, email: Email, request: Request
+    ) -> CredentialIdentity:
         try:
-            return rp.register(credential.model_dump(), email=email, session_id=session_id(request))
+            return rp.finish_registration(credential.model_dump(), expected_email=email, session_id=session_id(request))
         except CredentialError:
             if backend.get_credential_ids_for_user(email):
                 raise already_registered()
             raise
 
     @app.post("/webauthn/authenticate/options")
-    def authentication_options(email: Email, *, request: Request) -> dict[str, object]:
+    def start_authentication(email: Email, *, request: Request) -> dict[str, object]:
         credential_ids = backend.get_credential_ids_for_user(email)
         if not credential_ids:
             raise HTTPException(status_code=400, detail="No security key is registered for this email.")
-        return dict(rp.get_authentication_options(email, session_id=session_id(request), credential_ids=credential_ids))
+        return dict(rp.start_authentication(email, session_id=session_id(request), credential_ids=credential_ids))
 
-    @app.post("/webauthn/authenticate")
-    def authenticate(credential: AuthenticationCredential, *, request: Request) -> dict[str, object]:
-        assertion = rp.verify(credential.model_dump(), session_id=session_id(request))
+    @app.post("/webauthn/authenticate", response_model=CredentialIdentityResponse)
+    def finish_authentication(credential: AuthenticationCredential, *, request: Request) -> CredentialIdentity:
+        assertion = rp.finish_authentication(credential.model_dump(), session_id=session_id(request))
         request.session.clear()
         request.session["email"] = assertion["email"]
-        return dict(assertion)
+        return assertion
 
     @app.get("/")
     def index() -> FileResponse:

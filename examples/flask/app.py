@@ -54,37 +54,37 @@ def create_app() -> Flask:
         return jsonify(error=str(error)), 400
 
     @app.post("/webauthn/register/options")
-    def signup_options() -> Response | tuple[Response, int]:
+    def start_registration() -> Response | tuple[Response, int]:
         email = submitted_email(body())
         if backend.get_credential_ids_for_user(email):
             return already_registered()
-        options = rp.get_registration_options(email, session_id=browser_session())
+        options = rp.start_registration(email, session_id=browser_session())
         if options["excludeCredentials"]:
             return already_registered()
         return jsonify(options)
 
     @app.post("/webauthn/register")
-    def signup() -> Response | tuple[Response, int]:
+    def finish_registration() -> Response | tuple[Response, int]:
         credential = body()
         email = submitted_email(credential)
         try:
-            return jsonify(rp.register(credential, email=email, session_id=browser_session()))
+            return jsonify(rp.finish_registration(credential, expected_email=email, session_id=browser_session()))
         except CredentialError:
             if backend.get_credential_ids_for_user(email):
                 return already_registered()
             raise
 
     @app.post("/webauthn/authenticate/options")
-    def login_options() -> Response | tuple[Response, int]:
+    def start_authentication() -> Response | tuple[Response, int]:
         email = submitted_email(body())
         ids = backend.get_credential_ids_for_user(email)
         if not ids:
             return jsonify(error="This email has no registered security key. Choose Register."), 404
-        return jsonify(rp.get_authentication_options(email, session_id=browser_session(), credential_ids=ids))
+        return jsonify(rp.start_authentication(email, session_id=browser_session(), credential_ids=ids))
 
     @app.post("/webauthn/authenticate")
-    def login() -> Response:
-        assertion = rp.verify(body(), session_id=browser_session())
+    def finish_authentication() -> Response:
+        assertion = rp.finish_authentication(body(), session_id=browser_session())
         session.clear()
         session["email"] = assertion["email"]
         return jsonify(assertion)

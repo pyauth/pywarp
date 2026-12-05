@@ -162,7 +162,7 @@ class SQLAlchemyBackend(CredentialStorageBackend):
         except IntegrityError as exc:
             raise CredentialError("The replacement credential ID is already enrolled") from exc
 
-    def _store_challenge(self, challenge: Challenge, *, account: ChallengeAccount, expires_at: datetime) -> None:
+    def save_challenge(self, challenge: Challenge, *, account: ChallengeAccount, expires_at: datetime) -> None:
         try:
             with self.engine.begin() as connection:
                 connection.execute(

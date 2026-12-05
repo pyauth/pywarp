@@ -17,6 +17,7 @@ from passkeys.models import EnrolledCredential
 
 from pywarp import CredentialError
 from pywarp.backends import Challenge, ChallengeAccount
+from pywarp.util import b64url_encode
 from test import authentication_json, make_ec_credential
 
 
@@ -44,7 +45,14 @@ class DjangoSignupDemoTests(TestCase):
         self.assertFalse(get_user_model().objects.exists())
         key, private_key = make_ec_credential(b"winner")
         response = registration_response(first, key=key) | {"email": self.email}
-        self.assertEqual(self.client.post(self.register, response, content_type="application/json").status_code, 200)
+        registered = self.client.post(self.register, response, content_type="application/json")
+        identity = {
+            "email": self.email,
+            "user_handle": b64url_encode(DjangoBackend().get_user_handle(self.email)),
+            "credential_id": response["id"],
+            "public_key_algorithm": -7,
+        }
+        self.assertEqual(registered.json(), identity)
         user = get_user_model().objects.get(username=self.email)
         self.assertFalse(user.has_usable_password())
         self.assertFalse(user.is_staff or user.is_superuser)
@@ -71,7 +79,8 @@ class DjangoSignupDemoTests(TestCase):
             auth_data=data,
             signature=private_key.sign(data + hashlib.sha256(client_data).digest(), ec.ECDSA(hashes.SHA256())),
         )
-        self.assertEqual(browser.post(login_route, assertion, content_type="application/json").status_code, 200)
+        authenticated = browser.post(login_route, assertion, content_type="application/json")
+        self.assertEqual(authenticated.json(), identity)
         self.assertEqual(browser.session["_auth_user_id"], str(user.pk))
 
     def test_signup_requires_csrf_and_refuses_preprovisioned_accounts(self) -> None:

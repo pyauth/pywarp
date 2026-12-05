@@ -43,6 +43,157 @@ PyWARP requires Python 3.10 or later.
 PyWARP depends on `cryptography <https://github.com/pyca/cryptography>`_, which in turn requires OpenSSL and CFFI. See
 the `cryptography installation docs <https://cryptography.io/en/latest/installation/>`_ for more details.
 
+Using PyWARP
+------------
+
+The examples below use SQLite and SQLAlchemy 2. Install them with
+``python -m pip install pywarp "SQLAlchemy>=2"``. Set the RP ID to the hostname
+of the HTTPS page that calls WebAuthn. For a non-default port, include the
+page's full HTTPS origin in ``expected_origins``.
+
+.. code-block:: python
+
+    from secrets import token_urlsafe
+
+    from sqlalchemy import create_engine
+
+    from pywarp import RelyingPartyManager, VerificationError
+    from pywarp.sqlalchemy import SQLAlchemyBackend
+
+    engine = create_engine("sqlite:///passkeys.sqlite3")
+    backend = SQLAlchemyBackend(engine)
+    backend.metadata.create_all(engine)
+    rp = RelyingPartyManager("Example", rp_id="login.example.org", credential_storage_backend=backend)
+
+    def ceremony_id(session):
+        if "webauthn_id" not in session:
+            session["webauthn_id"] = token_urlsafe(32)
+        return session["webauthn_id"]
+
+Each start or finish handler runs on a separate request. Pass the session identified by
+your framework's session cookie. Keep its ceremony ID stable between start and
+finish. PyWARP binds the challenge to that session and rejects expired or reused
+challenges. On ``VerificationError``, fail the request before changing login state.
+
+The start handler returns JSON options. In the browser, pass those options to
+the appropriate function below and POST its result as JSON to the finish handler
+with the same session cookie and the framework's CSRF protection.
+
+.. code-block:: javascript
+
+    async function createPasskey(options) {
+        const publicKey = PublicKeyCredential.parseCreationOptionsFromJSON(options);
+        const credential = await navigator.credentials.create({publicKey});
+        return credential.toJSON();
+    }
+
+    async function usePasskey(options) {
+        const publicKey = PublicKeyCredential.parseRequestOptionsFromJSON(options);
+        const credential = await navigator.credentials.get({publicKey});
+        return credential.toJSON();
+    }
+
+Sign up and sign in with a passkey
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+Your signup flow reserves a new account name and places it in
+``session["signup_email"]``. Enforce that reservation across competing signup
+requests. If the address is used for account recovery, verify mailbox ownership.
+Use the reserved account for both registration handlers.
+
+.. code-block:: python
+
+    def signup_options(session):
+        return rp.start_registration(
+            session["signup_email"], session_id=ceremony_id(session), require_user_verification=True
+        )
+
+    def complete_signup(credential, *, session):
+        return rp.finish_registration(
+            credential, expected_email=session["signup_email"], session_id=ceremony_id(session),
+            require_user_verification=True,
+        )
+
+Activate the reserved account after registration succeeds. PyWARP has already
+stored its credential. To sign in with a discoverable passkey, start with the
+email entered on the sign-in form.
+
+.. code-block:: python
+
+    def signin_options(email, *, session):
+        return rp.start_authentication(email, session_id=ceremony_id(session), require_user_verification=True)
+
+    def complete_signin(credential, *, session):
+        return rp.finish_authentication(credential, session_id=ceremony_id(session), require_user_verification=True)
+
+Both finish methods return a ``pywarp.CredentialIdentity`` dictionary. Use
+``email`` and the stable ``user_handle`` to identify the account, and
+``credential_id`` to identify the enrolled key. The user handle and credential ID
+are unpadded base64url strings. ``public_key_algorithm``
+is the integer COSE algorithm ID for the credential's public key. PyWARP supplies
+the verified account handle even when the authenticator omits ``userHandle`` on
+sign-in. Check that the returned account is active before creating its login session.
+
+These sign-in options omit credential IDs, so requesting options does not disclose
+the account's enrolled keys. The standalone demos also support non-discoverable security keys
+by sending the enrolled IDs to the browser. Doing so before authentication
+can reveal whether an email is enrolled.
+
+Enroll an additional key for a signed-in account
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+Authorize the account-settings action on **both** requests. Read the account
+from the signed-in session. PyWARP includes its enrolled credentials in the
+browser's exclusion list and adds the new credential to that account.
+
+.. code-block:: python
+
+    def add_key_options(session):
+        return rp.start_registration(session["email"], session_id=ceremony_id(session))
+
+    def complete_add_key(credential, *, session):
+        return rp.finish_registration(
+            credential, expected_email=session["email"], session_id=ceremony_id(session)
+        )
+
+Use a security key after a password or for step-up
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+After verifying a password, use the account whose password passed. For step-up,
+use the signed-in account. Pass its email and the server's identifier for the
+pending login or action to the start handler. The browser gets the account's
+credential IDs so it can find a non-discoverable key.
+
+.. code-block:: python
+
+    def key_check_options(session, *, email, action_id):
+        ids = backend.get_credential_ids_for_user(email)
+        if not ids:
+            raise VerificationError("No security key enrolled for this account")
+        binding = token_urlsafe(32)
+        options = rp.start_authentication(
+            email, session_id=binding, credential_ids=ids, require_user_verification=True
+        )
+        session["pending_key_check"] = {"binding": binding, "email": email, "action_id": action_id}
+        return options
+
+    def complete_key_check(credential, *, session, authorize):
+        pending = session["pending_key_check"]
+        identity = rp.finish_authentication(
+            credential, expected_email=pending["email"], session_id=pending["binding"],
+            require_user_verification=True,
+        )
+        del session["pending_key_check"]
+        authorize(pending["action_id"], identity=identity)
+        return identity
+
+Supply an application callback that completes the pending login or action for the verified account.
+Each attempt has its own binding, so a sign-in assertion from the same browser
+session cannot authorize the pending action. This endpoint requires authenticator
+user verification, for example with a PIN. A password-plus-key flow accepting
+a touch-only second factor can omit ``require_user_verification`` on both calls.
+A requirement set on the manager or recorded at issuance still applies.
+
 ML-DSA credentials
 ------------------
 
@@ -63,54 +214,24 @@ See `RFC 9964 §5 <https://www.rfc-editor.org/rfc/rfc9964.html#section-5>`_ and 
 Storage backends
 ----------------
 
-Your application is presumably using an application server like uWSGI, a database backend like MySQL, PostgreSQL or
-MongoDB, and maybe a framework like Flask or Django to tie them together. PyWARP makes no assumptions about your
-database, schema, or model. Instead, it provides an abstract class (``pywarp.backends.CredentialStorageBackend``)
-representing an interface for storing and retrieving WebAuthn credential data for your users.
+Pass a ``CredentialStorageBackend`` instance to ``RelyingPartyManager``.
+PyWARP includes SQLAlchemy and DynamoDB implementations. A custom backend
+must provide stable opaque user handles, store each account's credentials, and
+keep pending challenges. See the
+`backend interface <https://github.com/pyauth/pywarp/blob/main/pywarp/backends.py>`_ and the
+`SQLAlchemy implementation <https://github.com/pyauth/pywarp/blob/main/pywarp/sqlalchemy.py>`_
+for the method contracts.
 
-To deploy PyWARP, declare a subclass of ``CredentialStorageBackend``. In your subclass, implement bindings to your
-database, then pass an instance of your subclass to ``pywarp.RelyingPartyManager(credential_storage_backend=...)``:
+Implement ``save_challenge(challenge, *, account, expires_at)`` to store the
+session binding, ceremony purpose, deadline and complete account snapshot,
+including its user-verification requirement. Read that snapshot from
+``get_challenge_account``. Enforce expiry and single use at consumption.
+``complete_assertion`` must atomically consume the challenge and update the
+signature counter for the still-enrolled credential.
 
-.. code-block:: python
-
-    from pywarp import RelyingPartyManager, Credential
-    from pywarp.backends import CredentialStorageBackend
-
-    class MyDBBackend(CredentialStorageBackend):
-        def __init__(self, ...):
-            self.database_client = ...
-
-        def get_credential_by_email(self, email):
-            user_record = self.database_client.get(email)
-            return Credential(credential_id=user_record["cred_id"],
-                              credential_public_key=user_record["cred_pub_key"])
-
-        def save_credential_for_user(self, email, credential):
-            self.database_client.update(email, {"cred_id": credential.credential_id,
-                                                "cred_pub_key": bytes(credential.public_key)})
-
-        def save_challenge_for_user(self, email, challenge, type):
-            self.database_client.update(email, {type + "challenge": challenge})
-
-        def get_challenge_for_user(self, email, type):
-            user_record = self.database_client.get(email)
-            return user_record[type + "challenge"]
-
-    my_rp = RelyingPartyManager(credential_storage_backend=MyDBBackend(...), ...)
-
-Pass a ``pywarp.backends.CredentialStorageBackend`` instance to ``RelyingPartyManager``.
-The manager issues independent challenges, binds them to the browser session and ceremony,
-and sets their expiration. For passwordless login, set ``require_user_verification=True``
-on the manager to request and check authenticator user verification for enrollment and sign-in.
-
-A custom backend implements ``_store_challenge`` to insert the challenge, its deadline, and the
-account snapshot supplied by ``save_challenge``. Return that snapshot, including its user-verification
-requirement, from ``get_challenge_account``. Enforce expiry and single use when consuming the challenge.
-For sign-in, ``complete_assertion`` must also check the enrolled key and update its signature counter
-in the same transaction. Expired attempts can be removed separately from serving requests.
-
-With ``SQLAlchemyBackend``, schedule ``backend.purge_expired_challenges()`` as periodic
-database maintenance. Reads and completions enforce the deadline even between cleanups.
+With ``SQLAlchemyBackend``, schedule ``backend.purge_expired_challenges()`` as
+periodic database maintenance. Reads and completions enforce the deadline
+between cleanups.
 
 FastAPI
 -------
@@ -131,7 +252,7 @@ assertion to the application's synchronous session callback.
     )
 
 * POST ``/webauthn/register/options`` to get creation options for the authorized account.
-  Send the browser's ``credential.toJSON()`` to ``/webauthn/register``.
+  Send the browser's ``credential.toJSON()`` to ``/webauthn/register``. Both finish routes return a ``CredentialIdentity`` as JSON.
 * POST ``{"email": "user@example.org"}`` to ``/webauthn/authenticate/options`` to get request options.
   Send ``credential.toJSON()`` to ``/webauthn/authenticate``. The sign-in callback receives the account
   bound to the completed ceremony.

@@ -8,7 +8,7 @@ from fastapi import APIRouter, Depends, HTTPException, Request, Response
 from pydantic import BaseModel, ConfigDict, Field
 
 from .exceptions import VerificationError
-from .rp import RelyingPartyManager, VerifiedAssertion
+from .rp import CredentialIdentity, RelyingPartyManager
 
 
 class _AuthenticationOptionsRequest(BaseModel):
@@ -49,16 +49,19 @@ class AuthenticationCredential(_BrowserCredential):
     response: _AssertionResponse
 
 
-class _AuthenticationResult(BaseModel):
-    verified: Literal[True]
+class CredentialIdentityResponse(BaseModel):
+    """HTTP response for completed registration and authentication ceremonies."""
+
     email: str
+    user_handle: str
     credential_id: str
+    public_key_algorithm: int
 
 
 class SignInHandler(Protocol):
     """Application callback that establishes a login from the verified identity."""
 
-    def __call__(self, assertion: VerifiedAssertion, /, *, request: Request, response: Response) -> None: ...
+    def __call__(self, assertion: CredentialIdentity, /, *, request: Request, response: Response) -> None: ...
 
 
 @contextmanager
@@ -94,38 +97,40 @@ class WebAuthnRouter(APIRouter):
         super().__init__()
 
         @self.post("/register/options")
-        def registration_options(
+        def start_registration(
             *, email: str = Depends(enrollment_email), session: str = Depends(session_id)
         ) -> dict[str, object]:
             with _ceremony():
-                return relying_party.get_registration_options(email, session_id=session)
+                return relying_party.start_registration(email, session_id=session)
 
-        @self.post("/register")
-        def register(
+        @self.post("/register", response_model=CredentialIdentityResponse)
+        def finish_registration(
             credential: RegistrationCredential,
             *,
             email: str = Depends(enrollment_email),
             session: str = Depends(session_id),
-        ) -> dict[str, bool]:
+        ) -> CredentialIdentity:
             with _ceremony():
-                return relying_party.register(credential.model_dump(), email=email, session_id=session)
+                return relying_party.finish_registration(
+                    credential.model_dump(), expected_email=email, session_id=session
+                )
 
         @self.post("/authenticate/options")
-        def authentication_options(
+        def start_authentication(
             account: _AuthenticationOptionsRequest, *, session: str = Depends(session_id)
         ) -> dict[str, object]:
             with _ceremony():
-                return dict(relying_party.get_authentication_options(account.email, session_id=session))
+                return dict(relying_party.start_authentication(account.email, session_id=session))
 
-        @self.post("/authenticate")
-        def authenticate(
+        @self.post("/authenticate", response_model=CredentialIdentityResponse)
+        def finish_authentication(
             credential: AuthenticationCredential,
             *,
             request: Request,
             response: Response,
             session: str = Depends(session_id),
-        ) -> _AuthenticationResult:
+        ) -> CredentialIdentity:
             with _ceremony():
-                assertion = relying_party.verify(credential.model_dump(), session_id=session)
+                assertion = relying_party.finish_authentication(credential.model_dump(), session_id=session)
             on_sign_in(assertion, request=request, response=response)
-            return _AuthenticationResult(**assertion)
+            return assertion

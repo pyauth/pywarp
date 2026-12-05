@@ -17,7 +17,7 @@ from flask.cli import ScriptInfo
 from flask.testing import FlaskClient
 from flask_sqlalchemy import SQLAlchemy
 
-from pywarp import RelyingPartyManager, VerifiedAssertion
+from pywarp import CredentialIdentity, RelyingPartyManager
 from pywarp.flask import FlaskSQLAlchemyBackend, create_blueprint
 from pywarp.util import b64url_encode
 from test import authentication_json, make_ec_credential, registration_json
@@ -39,7 +39,7 @@ class TestFlaskBlueprint(unittest.TestCase):
             email = session.get("authorized_account")
             return email if isinstance(email, str) else None
 
-        def login(assertion: VerifiedAssertion) -> None:
+        def login(assertion: CredentialIdentity) -> None:
             session["logged_in"] = assertion["email"]
 
         rp = RelyingPartyManager("Flask test", rp_id="example.org", credential_storage_backend=backend)
@@ -75,7 +75,13 @@ class TestFlaskBlueprint(unittest.TestCase):
         self.assertEqual(self.client.post("/webauthn/register", json=credential).status_code, 403)
         with self.client.session_transaction() as saved:
             saved["authorized_account"] = self.account
-        self.assertEqual(self.client.post("/webauthn/register", json=credential).get_json(), {"registered": True})
+        identity = {
+            "email": self.account,
+            "user_handle": options.get_json()["user"]["id"],
+            "credential_id": credential["id"],
+            "public_key_algorithm": -7,
+        }
+        self.assertEqual(self.client.post("/webauthn/register", json=credential).get_json(), identity)
 
         authentication = vector["authentication"]
         with patch("pywarp.rp.secrets.token_bytes", return_value=bytes.fromhex(authentication["challenge"])):
@@ -92,9 +98,7 @@ class TestFlaskBlueprint(unittest.TestCase):
         with other.session_transaction() as saved:
             self.assertNotIn("logged_in", saved)
         result = self.client.post("/webauthn/authenticate", json=credential)
-        self.assertEqual(
-            result.get_json(), {"verified": True, "email": self.account, "credential_id": credential["id"]}
-        )
+        self.assertEqual(result.get_json(), identity)
         with self.client.session_transaction() as saved:
             self.assertEqual(saved["logged_in"], self.account)
         self.assertEqual(self.client.post("/webauthn/authenticate", json=credential).status_code, 400)
@@ -118,7 +122,7 @@ class TestFlaskSignupExample(unittest.TestCase):
 
     def signup_request(
         self, browser: FlaskClient, *, raw_id: bytes
-    ) -> tuple[dict[str, object], ec.EllipticCurvePrivateKey]:
+    ) -> tuple[dict[str, object], ec.EllipticCurvePrivateKey, str]:
         options = browser.post("/webauthn/register/options", json={"email": self.email}).get_json()
         self.assertEqual(options["user"]["name"], self.email)
         self.assertEqual(options["authenticatorSelection"]["residentKey"], "preferred")
@@ -136,7 +140,7 @@ class TestFlaskSignupExample(unittest.TestCase):
             client_data=client_data,
             attestation=cbor2.dumps({"fmt": "none", "authData": auth_data, "attStmt": {}}),
         )
-        return {**registration, "email": self.email}, private_key
+        return {**registration, "email": self.email}, private_key, options["user"]["id"]
 
     def test_public_signup_then_login_from_a_fresh_browser(self) -> None:
         browser = self.app.test_client()
@@ -144,11 +148,17 @@ class TestFlaskSignupExample(unittest.TestCase):
         self.assertEqual(missing.status_code, 404)
         self.assertIn("no registered security key", missing.get_json()["error"])
         raw_id = b"demo-security-key"
-        registration, private_key = self.signup_request(browser, raw_id=raw_id)
+        registration, private_key, user_handle = self.signup_request(browser, raw_id=raw_id)
         switched = browser.post("/webauthn/register", json={**registration, "email": "other@example.org"})
         self.assertEqual(switched.status_code, 400)
         finish = browser.post("/webauthn/register", json=registration)
-        self.assertEqual(finish.get_json(), {"registered": True})
+        identity = {
+            "email": self.email,
+            "user_handle": user_handle,
+            "credential_id": b64url_encode(raw_id),
+            "public_key_algorithm": -7,
+        }
+        self.assertEqual(finish.get_json(), identity)
 
         fresh = self.app.test_client()
         duplicate = fresh.post("/webauthn/register/options", json={"email": self.email})
@@ -163,7 +173,7 @@ class TestFlaskSignupExample(unittest.TestCase):
         auth_data = struct.pack(">32sBI", self.rp_hash, 0x05, 1)
         signature = private_key.sign(auth_data + hashlib.sha256(client_data).digest(), ec.ECDSA(hashes.SHA256()))
         assertion = authentication_json(raw_id, client_data=client_data, auth_data=auth_data, signature=signature)
-        self.assertEqual(fresh.post("/webauthn/authenticate", json=assertion).get_json()["email"], self.email)
+        self.assertEqual(fresh.post("/webauthn/authenticate", json=assertion).get_json(), identity)
         with fresh.session_transaction() as saved:
             self.assertEqual(saved["email"], self.email)
 
@@ -171,7 +181,7 @@ class TestFlaskSignupExample(unittest.TestCase):
         attempts = []
         for raw_id in (b"first", b"second"):
             browser = self.app.test_client()
-            registration, _ = self.signup_request(browser, raw_id=raw_id)
+            registration, _, user_handle = self.signup_request(browser, raw_id=raw_id)
             attempts.append((browser, registration))
         barrier = Barrier(2)
 
@@ -183,9 +193,20 @@ class TestFlaskSignupExample(unittest.TestCase):
 
         with ThreadPoolExecutor(max_workers=2) as workers:
             outcomes = list(workers.map(finish, attempts))
-        self.assertCountEqual(
-            outcomes,
-            [(200, {"registered": True}), (409, {"error": "This email is already registered. Choose Sign in."})],
-        )
         options = self.app.test_client().post("/webauthn/authenticate/options", json={"email": self.email}).get_json()
         self.assertEqual(len(options["allowCredentials"]), 1)
+        self.assertCountEqual(
+            outcomes,
+            [
+                (
+                    200,
+                    {
+                        "email": self.email,
+                        "user_handle": user_handle,
+                        "credential_id": options["allowCredentials"][0]["id"],
+                        "public_key_algorithm": -7,
+                    },
+                ),
+                (409, {"error": "This email is already registered. Choose Sign in."}),
+            ],
+        )

@@ -18,5 +18,5 @@ from .exceptions import (
     VerificationError,
 )
 from .prf import PRFInputs, PRFOutputs, PRFValues
-from .rp import RelyingPartyManager, VerifiedAssertion
+from .rp import CredentialIdentity, RelyingPartyManager
 from .trust import CertificateTrust

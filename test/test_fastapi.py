@@ -17,7 +17,7 @@ from sqlalchemy import create_engine
 from sqlalchemy.engine import URL
 from starlette.middleware.sessions import SessionMiddleware
 
-from pywarp import RelyingPartyManager, VerifiedAssertion
+from pywarp import CredentialIdentity, RelyingPartyManager
 from pywarp.fastapi import WebAuthnRouter
 from pywarp.sqlalchemy import SQLAlchemyBackend
 from pywarp.util import b64url_encode
@@ -80,7 +80,13 @@ class TestFastAPI(unittest.IsolatedAsyncioTestCase):
             switched = await browser.post("/webauthn/register", json={**signup, "email": "other@example.org"})
             self.assertEqual(switched.status_code, 400)
             registered = await browser.post("/webauthn/register", json=signup)
-            self.assertEqual(registered.json(), {"registered": True})
+            identity = {
+                "email": email,
+                "user_handle": options["user"]["id"],
+                "credential_id": b64url_encode(raw_id),
+                "public_key_algorithm": -7,
+            }
+            self.assertEqual(registered.json(), identity)
             duplicate = await other_browser.post("/webauthn/register/options", json={"email": email})
             self.assertEqual(duplicate.status_code, 409)
             self.assertIn("already registered", duplicate.json()["detail"])
@@ -104,7 +110,7 @@ class TestFastAPI(unittest.IsolatedAsyncioTestCase):
             signature = private_key.sign(auth_data + hashlib.sha256(client_data).digest(), ec.ECDSA(hashes.SHA256()))
             assertion = authentication_json(raw_id, client_data=client_data, auth_data=auth_data, signature=signature)
             result = await other_browser.post("/webauthn/authenticate", json=assertion)
-            self.assertEqual(result.json(), {"verified": True, "email": email, "credential_id": b64url_encode(raw_id)})
+            self.assertEqual(result.json(), identity)
             self.assertIn("__Host-pywarp-session", result.cookies)
 
     async def test_enrollment_and_browser_session_sign_in(self) -> None:
@@ -144,12 +150,21 @@ class TestFastAPI(unittest.IsolatedAsyncioTestCase):
                 raise HTTPException(status_code=403)
             return account
 
-        def sign_in(identity: VerifiedAssertion, *, request: Request, response: Response) -> None:
+        def sign_in(identity: CredentialIdentity, *, request: Request, response: Response) -> None:
             response.headers["X-Account"] = identity["email"]
 
         router = WebAuthnRouter(rp, session_id=session_id, enrollment_email=enrollment_email, on_sign_in=sign_in)
         app.include_router(router, prefix="/webauthn")
-        self.assertEqual(len(app.openapi()["paths"]), 4)
+        api = app.openapi()
+        self.assertEqual(len(api["paths"]), 4)
+        identity_schema = api["components"]["schemas"]["CredentialIdentityResponse"]
+        self.assertEqual(
+            set(identity_schema["required"]), {"email", "user_handle", "credential_id", "public_key_algorithm"}
+        )
+        self.assertEqual(identity_schema["properties"]["public_key_algorithm"]["type"], "integer")
+        for path in ("/webauthn/register", "/webauthn/authenticate"):
+            response = api["paths"][path]["post"]["responses"]["200"]["content"]["application/json"]["schema"]
+            self.assertEqual(response["$ref"], "#/components/schemas/CredentialIdentityResponse")
         asgi = httpx.ASGITransport(app=app)
         async with (
             httpx.AsyncClient(transport=asgi, base_url="https://example.org") as browser,
@@ -171,7 +186,13 @@ class TestFastAPI(unittest.IsolatedAsyncioTestCase):
             denied = await other_browser.post("/webauthn/register", headers=authorize, json=enrollment)
             self.assertEqual(denied.status_code, 400)
             registered = await browser.post("/webauthn/register", headers=authorize, json=enrollment)
-            self.assertEqual(registered.json(), {"registered": True})
+            identity = {
+                "email": account,
+                "user_handle": options.json()["user"]["id"],
+                "credential_id": b64url_encode(raw_id),
+                "public_key_algorithm": -7,
+            }
+            self.assertEqual(registered.json(), identity)
             with patch("pywarp.rp.secrets.token_bytes", return_value=bytes.fromhex(authentication["challenge"])):
                 options = await browser.post("/webauthn/authenticate/options", json={"email": account})
             self.assertEqual(options.status_code, 200)
@@ -180,9 +201,7 @@ class TestFastAPI(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(rejected.status_code, 400)
             self.assertNotIn("X-Account", rejected.headers)
             result = await browser.post("/webauthn/authenticate", json={**assertion, "email": "untrusted"})
-            self.assertEqual(
-                result.json(), {"verified": True, "email": account, "credential_id": b64url_encode(raw_id)}
-            )
+            self.assertEqual(result.json(), identity)
             self.assertEqual(result.headers["X-Account"], account)
             replay = await browser.post("/webauthn/authenticate", json=assertion)
             self.assertEqual(replay.status_code, 400)

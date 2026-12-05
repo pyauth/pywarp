@@ -1,5 +1,5 @@
 import hashlib
-from dataclasses import dataclass, replace
+from dataclasses import dataclass
 from datetime import datetime, timezone
 from secrets import token_bytes
 from typing import TYPE_CHECKING, Literal
@@ -74,25 +74,12 @@ class CredentialStorageBackend:
         """Rotate only the named key to an unused ID after the application authorizes replacement."""
         raise NotImplementedError()
 
-    def save_challenge(
-        self,
-        challenge: Challenge,
-        *,
-        account: ChallengeAccount,
-        expires_at: datetime,
-        require_user_verification: bool = False,
-    ) -> None:
-        """Store one attempt with the user-verification policy in force at issuance.
+    def save_challenge(self, challenge: Challenge, *, account: ChallengeAccount, expires_at: datetime) -> None:
+        """Insert the single-use challenge, expiry and complete account snapshot atomically.
 
-        Backends can implement ``_store_challenge`` to receive the complete account
-        snapshot, including any user-verification requirement from the caller.
+        Preserve the account's user handle, eligible credential IDs and resolved
+        user-verification requirement. Reject a collision with an existing challenge.
         """
-        if require_user_verification:
-            account = replace(account, require_user_verification=True)
-        self._store_challenge(challenge, account=account, expires_at=expires_at)
-
-    def _store_challenge(self, challenge: Challenge, *, account: ChallengeAccount, expires_at: datetime) -> None:
-        """Insert the challenge, deadline and account snapshot atomically, rejecting collisions."""
         raise NotImplementedError()
 
     def get_challenge_account(self, challenge: Challenge) -> ChallengeAccount:
@@ -230,7 +217,7 @@ class DynamoBackend(CredentialStorageBackend):
                 raise CredentialError("The account credential changed or already exists") from exc
             raise
 
-    def _store_challenge(self, challenge: Challenge, *, account: ChallengeAccount, expires_at: datetime) -> None:
+    def save_challenge(self, challenge: Challenge, *, account: ChallengeAccount, expires_at: datetime) -> None:
         self.ChallengeModel(
             challenge.value,
             session_binding=challenge.session_binding,

@@ -7,7 +7,7 @@ from flask import Blueprint, Response, abort, jsonify, request, session
 from flask_sqlalchemy import SQLAlchemy
 
 from .exceptions import VerificationError
-from .rp import RelyingPartyManager, VerifiedAssertion
+from .rp import CredentialIdentity, RelyingPartyManager
 from .sqlalchemy import SQLAlchemyBackend
 
 
@@ -43,7 +43,7 @@ def create_blueprint(
     rp: RelyingPartyManager,
     *,
     enrollment_email: Callable[[], str | None],
-    on_verified: Callable[[VerifiedAssertion], None],
+    on_verified: Callable[[CredentialIdentity], None],
     session_id: Callable[[], str] = _session_id,
 ) -> Blueprint:
     """Build a blueprint for browser WebAuthn ceremonies under ``/webauthn``.
@@ -71,26 +71,26 @@ def create_blueprint(
         return jsonify(error="WebAuthn verification failed"), 400
 
     @blueprint.post("/register/options")
-    def registration_options() -> Response:
+    def start_registration() -> Response:
         email = authorized_email()
         _json_object()
-        return jsonify(rp.get_registration_options(email, session_id=session_id()))
+        return jsonify(rp.start_registration(email, session_id=session_id()))
 
     @blueprint.post("/register")
-    def register() -> Response:
+    def finish_registration() -> Response:
         email = authorized_email()
-        return jsonify(rp.register(_json_object(), email=email, session_id=session_id()))
+        return jsonify(rp.finish_registration(_json_object(), expected_email=email, session_id=session_id()))
 
     @blueprint.post("/authenticate/options")
-    def authentication_options() -> Response:
+    def start_authentication() -> Response:
         email = _json_object().get("email")
         if not isinstance(email, str) or not 1 <= len(email) <= 320:
             abort(400, description="Expected an email string of 1 to 320 characters")
-        return jsonify(rp.get_authentication_options(email, session_id=session_id()))
+        return jsonify(rp.start_authentication(email, session_id=session_id()))
 
     @blueprint.post("/authenticate")
-    def authenticate() -> Response:
-        assertion = rp.verify(_json_object(), session_id=session_id())
+    def finish_authentication() -> Response:
+        assertion = rp.finish_authentication(_json_object(), session_id=session_id())
         on_verified(assertion)
         return jsonify(assertion)
 

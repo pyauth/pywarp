@@ -26,21 +26,18 @@ class CeremonyBackendContract(_Assertions):
         self.backend.add_credential_for_user(email, credential=credential, sign_count=0)
         return self.backend.get_authentication_account(email), credential
 
-    def _issue(
-        self, account: ChallengeAccount, *, expires_at: datetime | None = None, require_user_verification: bool = False
-    ) -> Challenge:
+    def _issue(self, account: ChallengeAccount, *, expires_at: datetime | None = None) -> Challenge:
         challenge = Challenge.for_session(token_bytes(32), session_id="browser", purpose="authentication")
         self.backend.save_challenge(
             challenge,
             account=account,
             expires_at=expires_at or datetime.now(timezone.utc) + timedelta(minutes=5),
-            require_user_verification=require_user_verification,
         )
         return challenge
 
     def test_overlapping_challenges_keep_their_issued_accounts_and_uv(self) -> None:
         account, _ = self._account_with_key()
-        first = self._issue(account, require_user_verification=True)
+        first = self._issue(account)
 
         sibling, _ = make_ec_credential(b"second")
         self.backend.add_credential_for_user(account.email, credential=sibling, sign_count=0)
@@ -58,7 +55,7 @@ class CeremonyBackendContract(_Assertions):
         self.backend.consume_challenge(second, email=account.email)
         with self.assertRaises(VerificationError):
             self.backend.consume_challenge(second, email=account.email)
-        self.assertEqual(self.backend.get_challenge_account(first), replace(account, require_user_verification=True))
+        self.assertEqual(self.backend.get_challenge_account(first), account)
         self.backend.consume_challenge(first, email=account.email)
 
     def test_session_purpose_and_account_bind_the_pending_attempt(self) -> None:

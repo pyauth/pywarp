@@ -73,7 +73,7 @@ class DjangoBackend(CredentialStorageBackend):
         if changed != 1:
             raise CredentialError("Unknown credential for this account")
 
-    def _store_challenge(self, challenge: Challenge, *, account: ChallengeAccount, expires_at: datetime) -> None:
+    def save_challenge(self, challenge: Challenge, *, account: ChallengeAccount, expires_at: datetime) -> None:
         try:
             with transaction.atomic(using=self.database):
                 PendingChallenge.objects.using(self.database).create(

@@ -36,7 +36,7 @@ class TestMLDSA(unittest.TestCase):
                         credential_storage_backend=backend,
                         allow_self_attestation=fmt == "packed",
                     )
-                    creation = rp.get_registration_options(email, session_id=session)
+                    creation = rp.start_registration(email, session_id=session)
                     params = creation["pubKeyCredParams"]
                     assert isinstance(params, list)
                     self.assertIn({"type": "public-key", "alg": alg}, params)
@@ -53,11 +53,22 @@ class TestMLDSA(unittest.TestCase):
                     )
                     attestation = cbor2.dumps({"fmt": fmt, "authData": attested, "attStmt": statement})
                     registration = registration_json(credential_id, client_data=client_data, attestation=attestation)
-                    rp.register(registration, email=email, session_id=session)
+                    identity = rp.finish_registration(registration, expected_email=email, session_id=session)
+                    user = creation["user"]
+                    assert isinstance(user, dict)
+                    self.assertEqual(
+                        identity,
+                        {
+                            "email": email,
+                            "user_handle": user["id"],
+                            "credential_id": registration["rawId"],
+                            "public_key_algorithm": alg,
+                        },
+                    )
                     stored = backend.get_credential_for_user(email, credential_id=credential_id)
                     self.assertEqual(bytes(stored.public_key), cose)
 
-                    request = rp.get_authentication_options(email, session_id=session)
+                    request = rp.start_authentication(email, session_id=session)
                     client_data = json.dumps(
                         {"type": "webauthn.get", "origin": "https://example.org", "challenge": request["challenge"]}
                     ).encode()
@@ -70,7 +81,7 @@ class TestMLDSA(unittest.TestCase):
                         signature[:-1],
                     ):
                         with self.assertRaises(SignatureVerificationError):
-                            rp.verify(
+                            rp.finish_authentication(
                                 authentication_json(
                                     credential_id, client_data=client_data, auth_data=auth_data, signature=invalid
                                 ),
@@ -79,7 +90,7 @@ class TestMLDSA(unittest.TestCase):
                     response = authentication_json(
                         credential_id, client_data=client_data, auth_data=auth_data, signature=signature
                     )
-                    self.assertTrue(rp.verify(response, session_id=session)["verified"])
+                    self.assertEqual(rp.finish_authentication(response, session_id=session), identity)
 
     def test_invalid_akp_parameters(self) -> None:
         cose = {1: 7, 3: -48, -1: bytes(1312)}

@@ -3,7 +3,6 @@ import json
 import re
 import secrets
 from collections.abc import Collection, Mapping
-from dataclasses import replace
 from datetime import datetime, timedelta, timezone
 from io import BytesIO
 from typing import Literal, TypedDict
@@ -24,7 +23,6 @@ from .trust import CertificateTrust
 from .util import b64url_decode, b64url_encode
 
 _CREDENTIAL_ALGORITHMS = _supported_credential_algorithms()
-_REGISTRATION_EMAIL = re.compile(r"[^@]+@[^@]+\.[^@]+")
 
 
 class _AuthenticationOptions(TypedDict, total=False):
@@ -139,15 +137,6 @@ class RelyingPartyManager:
     trusted certificates or self-attestation requests direct attestation. Set
     `allow_none_attestation=True` to also accept a response without attestation
     in that configuration.
-
-    Set ``require_user_verification=True`` for passwordless sign-in to require
-    authenticator user verification for every enrollment and authentication.
-    Individual calls can also require verification when the manager default is off.
-
-    Set ``require_resident_key=True`` to request a discoverable credential at registration
-    so a user can sign in from a fresh browser with a security key or platform authenticator.
-    For public sign-up, ``new_accounts_only=True`` limits enrollment to the first credential
-    for an email. The storage backend must implement ``add_initial_credential_for_user``.
     """
 
     challenge_lifetime = timedelta(seconds=60)
@@ -160,9 +149,6 @@ class RelyingPartyManager:
         rp_id: str,
         credential_storage_backend: CredentialStorageBackend,
         expected_origins: Collection[str] | None = None,
-        require_user_verification: bool = False,
-        require_resident_key: bool = False,
-        new_accounts_only: bool = False,
         attestation_trust: Mapping[str, CertificateTrust] | None = None,
         allow_none_attestation: bool | None = None,
         allow_self_attestation: bool = False,
@@ -170,9 +156,6 @@ class RelyingPartyManager:
         if credential_storage_backend is None:
             raise TypeError("A credential storage backend is required")
         self.storage_backend = credential_storage_backend
-        self.require_user_verification = require_user_verification
-        self.require_resident_key = require_resident_key
-        self.new_accounts_only = new_accounts_only
         self.rp_name = rp_name
         self._attestation_trust = dict(attestation_trust or {})
         self._allow_self_attestation = allow_self_attestation
@@ -209,14 +192,6 @@ class RelyingPartyManager:
         if auth_data.rp_id_hash != hashlib.sha256(self.rp_id.encode("ascii")).digest():
             raise AuthenticatorDataError("Unexpected authenticator RP ID hash")
 
-    def _new_challenge(self, session_id: str, *, purpose: Literal["registration", "authentication"]) -> Challenge:
-        return Challenge.for_session(secrets.token_bytes(self.challenge_size), session_id=session_id, purpose=purpose)
-
-    def _requires_uv(self, requested: bool, *, account: ChallengeAccount | None = None) -> bool:
-        return (
-            self.require_user_verification or requested or (account is not None and account.require_user_verification)
-        )
-
     def _save_challenge(
         self, challenge: Challenge, *, account: ChallengeAccount, require_user_verification: bool
     ) -> None:
@@ -242,21 +217,15 @@ class RelyingPartyManager:
 
         Set ``require_user_verification=True`` to request and enforce UV for this registration.
         """
-        challenge = self._new_challenge(session_id, purpose="registration")
-        require_user_verification = self._requires_uv(require_user_verification)
+        challenge = Challenge.for_session(
+            secrets.token_bytes(self.challenge_size), session_id=session_id, purpose="registration"
+        )
         backend = self.storage_backend
-        if self.new_accounts_only and not _REGISTRATION_EMAIL.fullmatch(email):
-            raise CredentialError("Invalid email address")
         user_handle = backend.get_user_handle(email)
         if not isinstance(user_handle, bytes) or not 1 <= len(user_handle) <= 64 or user_handle == email.encode():
             raise CredentialError("Enrollment requires an opaque user handle of 1 to 64 bytes")
-        enrolled_ids = backend.get_credential_ids_for_user(email)
-        if self.new_accounts_only and enrolled_ids:
-            raise CredentialError("This account already has a credential")
 
-        selection: dict[str, object] = {"residentKey": "preferred"}
-        if self.require_resident_key:
-            selection.update(residentKey="required", requireResidentKey=True)
+        selection = {"residentKey": "preferred"}
         if require_user_verification:
             selection["userVerification"] = "required"
         options: dict[str, object] = {
@@ -273,7 +242,7 @@ class RelyingPartyManager:
             },
             "pubKeyCredParams": [{"type": "public-key", "alg": alg} for alg in _CREDENTIAL_ALGORITHMS],
             "timeout": int(self.challenge_lifetime.total_seconds() * 1000),
-            "excludeCredentials": _credential_descriptors(enrolled_ids),
+            "excludeCredentials": _credential_descriptors(backend.get_credential_ids_for_user(email)),
             "authenticatorSelection": selection,
             "attestation": self._attestation,
         }
@@ -317,7 +286,9 @@ class RelyingPartyManager:
         if credential_ids is not None and not credential_ids:
             raise ValueError("credential_ids must contain at least one credential ID")
         backend = self.storage_backend
-        challenge = self._new_challenge(session_id, purpose="authentication")
+        challenge = Challenge.for_session(
+            secrets.token_bytes(self.challenge_size), session_id=session_id, purpose="authentication"
+        )
 
         options: _AuthenticationOptions = {
             "challenge": b64url_encode(challenge.value),
@@ -329,11 +300,14 @@ class RelyingPartyManager:
         account = backend.get_authentication_account(email)
         if credential_ids is not None:
             options["allowCredentials"] = _credential_descriptors(credential_ids)
-            account = replace(account, email=email, credential_ids=account.credential_ids.intersection(credential_ids))
+            account = ChallengeAccount(
+                email,
+                credential_ids=account.credential_ids.intersection(credential_ids),
+                user_handle=account.user_handle,
+            )
         if prf is not None:
             options["extensions"] = {"prf": prf.as_json(allowed_ids=credential_ids or ())}
 
-        require_user_verification = self._requires_uv(require_user_verification, account=account)
         if require_user_verification:
             options["userVerification"] = "required"
         self._save_challenge(challenge, account=account, require_user_verification=require_user_verification)
@@ -358,7 +332,7 @@ class RelyingPartyManager:
 
            rp.register(credential_json, email=email, session_id=session_id)
         """
-        if not _REGISTRATION_EMAIL.match(email):
+        if not re.match(r"[^@]+@[^@]+\.[^@]+", email):
             raise CredentialError("Invalid email address")
         raw_id, response = _credential_response(credential_json)
         client_data_json = _credential_bytes(response, member="clientDataJSON")
@@ -379,7 +353,7 @@ class RelyingPartyManager:
         self._verify_rp_binding(client_data, auth_data=authenticator_data)
         if not authenticator_data.user_present:
             raise AuthenticatorDataError("Registration requires user presence")
-        if self._requires_uv(require_user_verification, account=account) and (
+        if (account.require_user_verification or require_user_verification) and (
             not authenticator_data.user_verified or fmt == "fido-u2f"
         ):
             raise AuthenticatorDataError("Registration requires user verification")
@@ -427,10 +401,9 @@ class RelyingPartyManager:
         if credential.public_key.algorithm not in _CREDENTIAL_ALGORITHMS:
             raise CredentialError("Credential algorithm was not offered for this registration")
         backend.consume_challenge(challenge, email=account.email)
-        add_credential = (
-            backend.add_initial_credential_for_user if self.new_accounts_only else backend.add_credential_for_user
+        backend.add_credential_for_user(
+            email=account.email, credential=credential, sign_count=authenticator_data.signature_counter
         )
-        add_credential(email=account.email, credential=credential, sign_count=authenticator_data.signature_counter)
         return {"registered": True}
 
     # https://www.w3.org/TR/webauthn-3/#sctn-verifying-assertion
@@ -481,7 +454,7 @@ class RelyingPartyManager:
         self._verify_rp_binding(client_data, auth_data=auth_data)
         if not auth_data.user_present:
             raise AuthenticatorDataError("Authentication requires user presence")
-        if self._requires_uv(require_user_verification, account=account) and not auth_data.user_verified:
+        if (account.require_user_verification or require_user_verification) and not auth_data.user_verified:
             raise AuthenticatorDataError("Authentication requires user verification")
         credential = backend.get_credential_for_user(account.email, credential_id=raw_id)
         if credential.id != raw_id:

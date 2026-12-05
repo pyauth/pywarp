@@ -1,5 +1,5 @@
 import hashlib
-from dataclasses import dataclass, replace
+from dataclasses import dataclass
 from datetime import datetime, timezone
 from secrets import token_bytes
 from typing import TYPE_CHECKING, Literal
@@ -68,10 +68,6 @@ class CredentialStorageBackend:
         """Add a key atomically, enforcing credential ID uniqueness within the account."""
         raise NotImplementedError()
 
-    def add_initial_credential_for_user(self, email: str, *, credential: Credential, sign_count: int) -> None:
-        """Add the first credential atomically, raising CredentialError if the account has any credentials."""
-        raise NotImplementedError()
-
     def replace_credential_for_user(
         self, email: str, *, credential: Credential, expected_credential_id: bytes, sign_count: int
     ) -> None:
@@ -86,17 +82,7 @@ class CredentialStorageBackend:
         expires_at: datetime,
         require_user_verification: bool = False,
     ) -> None:
-        """Store one attempt with the user-verification policy in force at issuance.
-
-        Backends can implement ``_store_challenge`` to receive the complete account
-        snapshot, including any user-verification requirement from the caller.
-        """
-        if require_user_verification:
-            account = replace(account, require_user_verification=True)
-        self._store_challenge(challenge, account=account, expires_at=expires_at)
-
-    def _store_challenge(self, challenge: Challenge, *, account: ChallengeAccount, expires_at: datetime) -> None:
-        """Insert the challenge, deadline and account snapshot atomically, rejecting collisions."""
+        """Create an independent attempt and persist its UV requirement. Reject collisions."""
         raise NotImplementedError()
 
     def get_challenge_account(self, challenge: Challenge) -> ChallengeAccount:
@@ -192,11 +178,6 @@ class DynamoBackend(CredentialStorageBackend):
     def add_credential_for_user(self, email: str, *, credential: Credential, sign_count: int) -> None:
         self._write_credential(email, credential=credential, expected_credential_id=None, sign_count=sign_count)
 
-    def add_initial_credential_for_user(self, email: str, *, credential: Credential, sign_count: int) -> None:
-        self._write_credential(
-            email, credential=credential, expected_credential_id=None, sign_count=sign_count, initial=True
-        )
-
     def replace_credential_for_user(
         self, email: str, *, credential: Credential, expected_credential_id: bytes, sign_count: int
     ) -> None:
@@ -207,13 +188,7 @@ class DynamoBackend(CredentialStorageBackend):
         )
 
     def _write_credential(
-        self,
-        email: str,
-        *,
-        credential: Credential,
-        expected_credential_id: bytes | None,
-        sign_count: int,
-        initial: bool = False,
+        self, email: str, *, credential: Credential, expected_credential_id: bytes | None, sign_count: int
     ) -> None:
         from pynamodb.exceptions import UpdateError
         from pynamodb.expressions.operand import Path
@@ -227,9 +202,7 @@ class DynamoBackend(CredentialStorageBackend):
         user = model(email)
         credentials = Path(model.credentials)
         destination = credentials[credential.id.hex()]
-        condition: Condition = destination.does_not_exist()
-        if initial:
-            condition = credentials == {}
+        condition = destination.does_not_exist()
         actions: list[Action] = [
             destination.set({"public_key": bytes(credential.public_key), "sign_count": sign_count})
         ]
@@ -247,7 +220,14 @@ class DynamoBackend(CredentialStorageBackend):
                 raise CredentialError("The account credential changed or already exists") from exc
             raise
 
-    def _store_challenge(self, challenge: Challenge, *, account: ChallengeAccount, expires_at: datetime) -> None:
+    def save_challenge(
+        self,
+        challenge: Challenge,
+        *,
+        account: ChallengeAccount,
+        expires_at: datetime,
+        require_user_verification: bool = False,
+    ) -> None:
         self.ChallengeModel(
             challenge.value,
             session_binding=challenge.session_binding,
@@ -255,7 +235,7 @@ class DynamoBackend(CredentialStorageBackend):
             email=account.email,
             credential_ids=set(account.credential_ids),
             user_handle=account.user_handle,
-            require_user_verification=account.require_user_verification,
+            require_user_verification=require_user_verification or account.require_user_verification,
             expires_at=expires_at,
         ).save(condition=self.ChallengeModel.value.does_not_exist())
 

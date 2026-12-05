@@ -130,11 +130,11 @@ database, then pass an instance of your subclass to ``pywarp.RelyingPartyManager
 
 Pass a ``pywarp.backends.CredentialStorageBackend`` instance to ``RelyingPartyManager``.
 The manager issues independent challenges, binds them to the browser session and ceremony,
-and sets their expiration. For passwordless login, set ``require_user_verification=True``
-on the manager to request and check authenticator user verification for enrollment and sign-in.
+and sets their expiration. For passwordless login, pass ``require_user_verification=True`` when
+calling ``get_authentication_options`` and ``verify`` to require a PIN or biometric verification.
 
-A custom backend implements ``_store_challenge`` to insert the challenge, its deadline, and the
-account snapshot supplied by ``save_challenge``. Return that snapshot, including its user-verification
+A custom backend implements ``save_challenge`` to insert the challenge, its deadline, the account
+snapshot, and any requested user-verification requirement. Return that snapshot, including its user-verification
 requirement, from ``get_challenge_account``. Enforce expiry and single use when consuming the challenge.
 For sign-in, ``complete_assertion`` must also check the enrolled key and update its signature counter
 in the same transaction. Expired attempts can be removed separately from serving requests.
@@ -214,9 +214,7 @@ that the browser will use. The application owns enrollment authorization and the
     # app and db are the application's Flask and Flask-SQLAlchemy instances.
     with app.app_context():
         backend = FlaskSQLAlchemyBackend(db)
-        rp = RelyingPartyManager(
-            "Example", rp_id="example.org", credential_storage_backend=backend, require_user_verification=True
-        )
+        rp = RelyingPartyManager("Example", rp_id="example.org", credential_storage_backend=backend)
 
     def enrollment_email():
         # Set by the application's existing account-authorization flow.
@@ -241,9 +239,10 @@ send ``{"email": "user@example.org"}`` to ``/webauthn/authenticate/options`` and
 Example Flask app
 -----------------
 
-The app in ``examples/flask`` lets anyone sign up with an email address and a passkey, then log in using the
-same email. It accepts the first credential for each address and requires a discoverable passkey with user
-verification. The email serves as an account name. The demo stores credentials in SQLite.
+The app in ``examples/flask`` lets anyone sign up with an email address and a security key, then log in using the
+same email. The email serves as an account name. The demo creates a unique index on the credential table's email
+column so only the first signup succeeds. At login, it supplies the stored credential ID to the browser so both
+USB security keys and platform authenticators such as Touch ID can find the credential.
 
 From a source checkout, initialize the database and start a local HTTPS server::
 
@@ -253,8 +252,8 @@ From a source checkout, initialize the database and start a local HTTPS server::
     flask --app examples/flask/app.py run --cert=adhoc
 
 Visit ``https://localhost:5000`` with a browser that supports WebAuthn JSON methods and accept the development
-certificate. Enter your email and select **Sign up**. Follow the browser prompt to create a passkey on a FIDO2
-YubiKey with a PIN or a Mac with Touch ID. Then select **Log in** with the same email and passkey.
+certificate. Enter your email and select **Register**. Follow the browser prompt to use a FIDO2 YubiKey with a PIN
+or a Mac with Touch ID. Then select **Sign in** with the same email and authenticator.
 
 For deployment on Unix, install ``gunicorn``, set ``PYWARP_ORIGIN`` to the public HTTPS origin, and configure
 ``PYWARP_SECRET_KEY`` with a persistent session-signing secret shared by the workers.

@@ -37,8 +37,17 @@ Documentation = "https://pyauth.github.io/pywarp/"
 
 [project.optional-dependencies]
 dynamodb = ["pynamodb >= 6.1.0, < 7"]
-tests = ["build", "coverage", "mypy", "pywarp[dynamodb]", "ruff", "wheel"]
+tests = [
+    "build",
+    "coverage",
+    "mypy",
+    "pywarp[dynamodb]",
+    "ruff",
+    "pywarp[flask]",
+    "wheel",
+]
 docs = ["furo", "sphinx"]
+flask = ["Flask-SQLAlchemy >= 3.1.0"]
 
 [build-system]
 requires = ["hatchling>=1.27", "hatch-vcs"]
@@ -49,6 +58,9 @@ source = "vcs"
 
 [tool.hatch.build.hooks.vcs]
 version-file = "pywarp/version.py"
+
+[tool.hatch.build.targets.sdist]
+exclude = ["/examples"]
 
 [tool.ruff]
 line-length = 120

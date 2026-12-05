@@ -3,13 +3,12 @@
 <head><meta charset="utf-8"><title>PyWARP passkeys</title></head>
 <body><main>
   <h1>PyWARP passkeys</h1>
-  {% csrf_token %}
   {% if user.is_authenticated %}
     <p>Signed in as {{ user.username }}</p>
     <button id="register">Enroll a passkey</button>
     <form method="post" action="{% url 'logout' %}">{% csrf_token %}<button>Sign out</button></form>
   {% else %}
-    <form id="signin"><label>Email <input type="email" name="email" autocomplete="username" required></label>
+    <form id="signin">{% csrf_token %}<label>Email <input type="email" name="email" autocomplete="username" required></label>
       <button>Sign in with a passkey</button></form>
     <p><a href="{% url 'login' %}">Sign in with your password to enroll a passkey</a></p>
   {% endif %}

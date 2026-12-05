@@ -14,13 +14,14 @@ if not settings.configured:
     os.environ["DJANGO_SETTINGS_MODULE"] = "django_settings"
 django.setup()
 
+from backend_contract import CeremonyBackendContract  # noqa: E402
 from django.contrib.auth import get_user_model, login  # noqa: E402
 from django.core.management import call_command  # noqa: E402
 from django.test import Client, TestCase  # noqa: E402
 from django.urls import include, path  # noqa: E402
 from rest_framework.request import Request  # noqa: E402
 
-from pywarp import ChallengeError, CredentialError, RelyingPartyManager, VerifiedAssertion  # noqa: E402
+from pywarp import CredentialError, RelyingPartyManager, VerifiedAssertion  # noqa: E402
 from pywarp.backends import Challenge, ChallengeAccount  # noqa: E402
 from pywarp.django.backend import DjangoBackend  # noqa: E402
 from pywarp.django.models import Account, EnrolledCredential  # noqa: E402
@@ -37,7 +38,9 @@ def sign_in(request: Request, *, assertion: VerifiedAssertion) -> None:
 
 
 backend = DjangoBackend()
-rp = RelyingPartyManager("Test", rp_id="example.org", credential_storage_backend=backend)
+rp = RelyingPartyManager(
+    "Test", rp_id="example.org", credential_storage_backend=backend, require_user_verification=True
+)
 urlpatterns = [path("webauthn/", include(ceremony_urls(rp, enrollment_email=enrollment_email, on_verified=sign_in)))]
 
 
@@ -62,10 +65,11 @@ class DjangoIntegrationTests(TestCase):
         )
         registration = options.json()
         self.assertEqual(registration["user"]["name"], self.email)
+        self.assertEqual(registration["authenticatorSelection"]["userVerification"], "required")
         key_id = b"test-credential"
         key, private_key = make_ec_credential(key_id)
         rp_hash = hashlib.sha256(b"example.org").digest()
-        auth_data = struct.pack(">32sBI16sH", rp_hash, 0x41, 0, bytes(16), len(key_id)) + key_id + bytes(key.public_key)
+        auth_data = struct.pack(">32sBI16sH", rp_hash, 0x45, 0, bytes(16), len(key_id)) + key_id + bytes(key.public_key)
         response = registration_json(
             key_id,
             client_data=json.dumps(
@@ -80,18 +84,25 @@ class DjangoIntegrationTests(TestCase):
         self.client.logout()
         options = self.client.post(authenticate + "/options", {"email": self.email}, content_type="application/json")
         self.assertNotIn("allowCredentials", options.json())
+        self.assertEqual(options.json()["userVerification"], "required")
         client_data = json.dumps(
             {"type": "webauthn.get", "origin": "https://example.org", "challenge": options.json()["challenge"]}
         ).encode()
-        auth_data = struct.pack(">32sBI", rp_hash, 1, 1)
-        signed = auth_data + hashlib.sha256(client_data).digest()
-        assertion = authentication_json(
-            key_id,
-            client_data=client_data,
-            auth_data=auth_data,
-            signature=private_key.sign(signed, ec.ECDSA(hashes.SHA256())),
-            user_handle=backend.get_user_handle(self.email),
+
+        def signed_assertion(flags: int) -> dict[str, object]:
+            auth_data = struct.pack(">32sBI", rp_hash, flags, 1)
+            return authentication_json(
+                key_id,
+                client_data=client_data,
+                auth_data=auth_data,
+                signature=private_key.sign(auth_data + hashlib.sha256(client_data).digest(), ec.ECDSA(hashes.SHA256())),
+                user_handle=backend.get_user_handle(self.email),
+            )
+
+        self.assertEqual(
+            self.client.post(authenticate, signed_assertion(0x01), content_type="application/json").status_code, 400
         )
+        assertion = signed_assertion(0x05)
         self.assertEqual(public.post(authenticate, assertion, content_type="application/json").status_code, 400)
         verified = self.client.post(authenticate, assertion, content_type="application/json")
         self.assertEqual(verified.json()["email"], self.email)
@@ -111,54 +122,34 @@ class DjangoIntegrationTests(TestCase):
         )
         self.assertFalse(Account.objects.exists())
 
-    def test_challenge_scope_collisions_and_expiry(self) -> None:
-        account = ChallengeAccount(self.email, credential_ids=frozenset({b"id"}), user_handle=b"handle")
-        challenge = Challenge.for_session(b"a" * 32, session_id="first", purpose="registration")
-        now = datetime.now(timezone.utc)
-        backend.save_challenge(challenge, account=account, expires_at=now + timedelta(minutes=1))
-        with self.assertRaises(ChallengeError):
-            backend.save_challenge(challenge, account=ChallengeAccount("other@example.org"), expires_at=now)
-        for mismatch in (
-            Challenge.for_session(challenge.value, session_id="first", purpose="authentication"),
-            Challenge.for_session(challenge.value, session_id="second", purpose="registration"),
-        ):
-            with self.assertRaises(ChallengeError):
-                backend.consume_challenge(mismatch, email=self.email)
-        with self.assertRaises(ChallengeError):
-            backend.consume_challenge(challenge, email="other@example.org")
-        self.assertEqual(backend.get_challenge_account(challenge), account)
-        backend.consume_challenge(challenge, email=self.email)
-        backend.save_challenge(challenge, account=account, expires_at=now - timedelta(seconds=1))
-        with self.assertRaises(ChallengeError):
-            backend.consume_challenge(challenge, email=self.email)
-        with self.assertRaises(ChallengeError):
-            backend.get_challenge_account(challenge)
-        self.assertEqual(backend.purge_expired_challenges(), 1)
 
-    def test_rotation_counter_and_challenge_rollback(self) -> None:
+class DjangoBackendTests(CeremonyBackendContract, TestCase):
+    backend = DjangoBackend()
+
+    def test_purge_expired_challenges(self) -> None:
+        account = ChallengeAccount("owner@example.org")
+        pending = Challenge.for_session(b"a" * 32, session_id="first", purpose="registration")
+        expired = Challenge.for_session(b"b" * 32, session_id="first", purpose="registration")
+        now = datetime.now(timezone.utc)
+        self.backend.save_challenge(pending, account=account, expires_at=now + timedelta(minutes=1))
+        self.backend.save_challenge(expired, account=account, expires_at=now - timedelta(seconds=1))
+        self.assertEqual(self.backend.purge_expired_challenges(), 1)
+        self.assertEqual(self.backend.get_challenge_account(pending), account)
+
+    def test_credential_rotation(self) -> None:
+        email = "owner@example.org"
         first, _ = make_ec_credential(b"first")
         second, _ = make_ec_credential(b"second")
         assert first.id is not None and second.id is not None
         changed, _ = make_ec_credential(second.id)
-        backend.add_credential_for_user(self.email, credential=first, sign_count=0)
-        backend.add_credential_for_user(self.email, credential=second, sign_count=4)
+        self.backend.add_credential_for_user(email, credential=first, sign_count=0)
+        self.backend.add_credential_for_user(email, credential=second, sign_count=4)
         with self.assertRaises(CredentialError):
-            backend.add_credential_for_user(self.email, credential=changed, sign_count=0)
+            self.backend.add_credential_for_user(email, credential=changed, sign_count=0)
         with self.assertRaises(CredentialError):
-            backend.replace_credential_for_user(
-                self.email, credential=second, expected_credential_id=first.id, sign_count=0
+            self.backend.replace_credential_for_user(
+                email, credential=second, expected_credential_id=first.id, sign_count=0
             )
-        account = backend.get_authentication_account(self.email)
-        self.assertEqual(account.credential_ids, frozenset({first.id, second.id}))
-        challenge = Challenge.for_session(b"b" * 32, session_id="first", purpose="authentication")
-        backend.save_challenge(challenge, account=account, expires_at=datetime.now(timezone.utc) + timedelta(minutes=1))
-        for key, count in [(second, 4), (second, 0), (changed, 5)]:
-            with self.assertRaises(CredentialError):
-                backend.complete_assertion(challenge, email=self.email, credential=key, sign_count=count)
-            self.assertEqual(backend.get_challenge_account(challenge), account)
-        backend.complete_assertion(challenge, email=self.email, credential=second, sign_count=5)
-        with self.assertRaises(ChallengeError):
-            backend.complete_assertion(challenge, email=self.email, credential=second, sign_count=6)
         third, _ = make_ec_credential(b"third")
-        backend.replace_credential_for_user(self.email, credential=third, expected_credential_id=first.id, sign_count=0)
-        self.assertEqual(set(backend.get_credential_ids_for_user(self.email)), {second.id, third.id})
+        self.backend.replace_credential_for_user(email, credential=third, expected_credential_id=first.id, sign_count=0)
+        self.assertEqual(set(self.backend.get_credential_ids_for_user(email)), {second.id, third.id})

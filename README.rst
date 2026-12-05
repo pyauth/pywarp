@@ -133,6 +133,10 @@ database alias (default ``"default"``), which must contain all three tables. Use
 It checks expiry on every challenge operation. Call ``backend.purge_expired_challenges()`` periodically
 to reclaim rows from abandoned ceremonies.
 
+When upgrading from the initial integration, run ``migrate`` to add the per-challenge user verification
+policy. Existing attempts keep the previous default. Deploy the updated backend on all workers before
+issuing challenges that require user verification.
+
 The optional DRF views work with Django authentication, CSRF middleware, and server-side sessions.
 Mount the routes in your URL configuration:
 
@@ -144,10 +148,10 @@ Mount the routes in your URL configuration:
     from pywarp.django.views import ceremony_urls
     from .accounts import enrollment_email, sign_in
 
-    rp = RelyingPartyManager("My site", rp_id="login.example.org", credential_storage_backend=DjangoBackend())
-    urlpatterns = [
-        path("webauthn/", include(ceremony_urls(rp, enrollment_email=enrollment_email, on_verified=sign_in))),
-    ]
+    rp = RelyingPartyManager("My site", rp_id="login.example.org", credential_storage_backend=DjangoBackend(),
+                             require_user_verification=True)
+    routes = ceremony_urls(rp, enrollment_email=enrollment_email, on_verified=sign_in)
+    urlpatterns = [path("webauthn/", include(routes))]
 
 Implement ``enrollment_email(request)`` to authorize passkey enrollment and return the authenticated
 user's unique, verified email. The callback runs on both registration routes. Implement
@@ -174,14 +178,14 @@ From the repository root on a POSIX host:
     export DJANGO_SECRET_KEY="$(python -c 'import secrets; print(secrets.token_urlsafe(48))')"
     export PYWARP_RP_ID=login.example.org
     python manage.py migrate
-    python manage.py createsuperuser --username owner@example.org --email owner@example.org
+    python manage.py shell -c 'from django.contrib.auth.models import User; from getpass import getpass; User.objects.create_user("owner@example.org", password=getpass())'
     gunicorn wsgi:application --bind 127.0.0.1:8000
 
 Persist the secret in your deployment settings and place the service behind HTTPS on your chosen
 hostname. Set ``PYWARP_ORIGIN`` if the public HTTPS origin includes a non-default port. Set ``DJANGO_DB``
-to a persistent SQLite file path when running in a container. The example uses the operator-provisioned
-unique Django username as the account email. Sign in with the provisioned password to enroll, then
-sign out and select **Sign in with a passkey**.
+to a persistent SQLite file path when running in a container. The username is the account's verified
+email address. Sign in with the password to enroll a passkey, then sign out and select
+**Sign in with a passkey**. The example requires authenticator user verification for both ceremonies.
 
 Authors
 -------

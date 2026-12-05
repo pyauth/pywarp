@@ -73,7 +73,7 @@ class DjangoBackend(CredentialStorageBackend):
         if changed != 1:
             raise CredentialError("Unknown credential for this account")
 
-    def save_challenge(self, challenge: Challenge, *, account: ChallengeAccount, expires_at: datetime) -> None:
+    def _store_challenge(self, challenge: Challenge, *, account: ChallengeAccount, expires_at: datetime) -> None:
         try:
             with transaction.atomic(using=self.database):
                 PendingChallenge.objects.using(self.database).create(
@@ -83,6 +83,7 @@ class DjangoBackend(CredentialStorageBackend):
                     email=account.email,
                     credential_ids=[key.hex() for key in account.credential_ids],
                     user_handle=account.user_handle,
+                    require_user_verification=account.require_user_verification,
                     expires_at=expires_at,
                 )
         except IntegrityError as exc:
@@ -105,6 +106,7 @@ class DjangoBackend(CredentialStorageBackend):
             row.email,
             credential_ids=frozenset(bytes.fromhex(key) for key in row.credential_ids),
             user_handle=bytes(row.user_handle) if row.user_handle is not None else None,
+            require_user_verification=row.require_user_verification,
         )
 
     def consume_challenge(self, challenge: Challenge, *, email: str) -> None:

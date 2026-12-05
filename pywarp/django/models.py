@@ -38,4 +38,5 @@ class PendingChallenge(models.Model):
     email = models.CharField(max_length=254)
     credential_ids = models.JSONField()
     user_handle = models.BinaryField(null=True)
+    require_user_verification = models.BooleanField(default=False, db_default=False)
     expires_at = models.DateTimeField(db_index=True)

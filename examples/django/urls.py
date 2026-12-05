@@ -15,6 +15,7 @@ manager = RelyingPartyManager(
     rp_id=settings.PYWARP_RP_ID,
     expected_origins=[settings.PYWARP_ORIGIN],
     credential_storage_backend=DjangoBackend(),
+    require_user_verification=True,
 )
 
 

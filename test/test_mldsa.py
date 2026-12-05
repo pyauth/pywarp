@@ -9,7 +9,6 @@ from cryptography.exceptions import UnsupportedAlgorithm
 from cryptography.hazmat.primitives.asymmetric import mldsa
 
 from pywarp import Credential, CredentialError, RelyingPartyManager, SignatureVerificationError
-from pywarp.backends import ChallengeAccount
 from pywarp.cose import _supported_credential_algorithms
 from test import MemoryBackend, authentication_json, registration_json
 
@@ -54,12 +53,6 @@ class TestMLDSA(unittest.TestCase):
                     )
                     attestation = cbor2.dumps({"fmt": fmt, "authData": attested, "attStmt": statement})
                     registration = registration_json(credential_id, client_data=client_data, attestation=attestation)
-                    legacy = ChallengeAccount(email, user_handle=backend.get_user_handle(email))
-                    with (
-                        patch.object(backend, "get_challenge_account", return_value=legacy),
-                        self.assertRaisesRegex(CredentialError, "not offered"),
-                    ):
-                        rp.register(registration, email=email, session_id=session)
                     rp.register(registration, email=email, session_id=session)
                     stored = backend.get_credential_for_user(email, credential_id=credential_id)
                     self.assertEqual(bytes(stored.public_key), cose)

@@ -14,7 +14,7 @@ from .android import verify_android_key
 from .attestation import FIDOU2FAttestationStatement, verify_packed
 from .authenticators import AuthenticatorData
 from .backends import Challenge, ChallengeAccount, CredentialStorageBackend
-from .cose import Algorithms, _supported_credential_algorithms
+from .cose import _supported_credential_algorithms
 from .exceptions import AttestationError, AuthenticatorDataError, ChallengeError, ClientDataError, CredentialError
 from .prf import PRFInputs
 from .tpm import verify_tpm_attestation
@@ -22,15 +22,6 @@ from .trust import CertificateTrust
 from .util import b64url_decode, b64url_encode
 
 _CREDENTIAL_ALGORITHMS = _supported_credential_algorithms()
-# Registration challenges issued before per-ceremony offers were stored advertised these algorithms.
-_LEGACY_CREDENTIAL_ALGORITHMS = (
-    Algorithms.ES256,
-    Algorithms.ES384,
-    Algorithms.ES512,
-    Algorithms.RS256,
-    Algorithms.EdDSA,
-    Algorithms.Ed448,
-)
 
 
 class _AuthenticationOptions(TypedDict, total=False):
@@ -238,7 +229,7 @@ class RelyingPartyManager:
 
         backend.save_challenge(
             challenge,
-            account=ChallengeAccount(email, user_handle=user_handle, offered_algorithms=_CREDENTIAL_ALGORITHMS),
+            account=ChallengeAccount(email, user_handle=user_handle),
             expires_at=datetime.now(timezone.utc) + self.challenge_lifetime,
         )
         return options
@@ -370,10 +361,7 @@ class RelyingPartyManager:
             raise AttestationError("Unsupported attestation format")
         if credential.id != raw_id:
             raise CredentialError("Credential ID does not match the attested credential")
-        offered = account.offered_algorithms
-        if offered is None:
-            offered = _LEGACY_CREDENTIAL_ALGORITHMS
-        if credential.public_key.algorithm not in offered:
+        if credential.public_key.algorithm not in _CREDENTIAL_ALGORITHMS:
             raise CredentialError("Credential algorithm was not offered for this registration")
         backend.consume_challenge(challenge, email=account.email)
         backend.add_credential_for_user(

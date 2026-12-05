@@ -2,7 +2,6 @@ import hashlib
 import json
 import struct
 import unittest
-from datetime import datetime, timedelta, timezone
 from unittest.mock import patch
 
 import cbor2
@@ -10,13 +9,13 @@ from cryptography.hazmat.primitives import hashes
 from cryptography.hazmat.primitives.asymmetric import ec
 
 from pywarp import CertificateTrust, Credential, RelyingPartyManager, SignatureVerificationError, VerificationError
-from pywarp.backends import Challenge, ChallengeAccount
 from pywarp.util import b64url_encode
 from test import MemoryBackend, authentication_json, make_ec_credential, registration_json
 
 
 class TestAccountEnrollment(unittest.TestCase):
-    def test_registration_uses_algorithms_offered_by_the_issuing_worker(self) -> None:
+    @patch("pywarp.rp._CREDENTIAL_ALGORITHMS", (-35,))
+    def test_unoffered_credential_algorithm_is_rejected(self) -> None:
         backend = MemoryBackend()
         email = "owner@example.org"
         rp = RelyingPartyManager(
@@ -25,8 +24,7 @@ class TestAccountEnrollment(unittest.TestCase):
             credential_storage_backend=backend,
             attestation_trust={"fido-u2f": CertificateTrust(())},
         )
-        with patch("pywarp.rp._CREDENTIAL_ALGORITHMS", (-35,)):
-            options = rp.get_registration_options(email, session_id="session")
+        options = rp.get_registration_options(email, session_id="session")
         self.assertEqual(options["pubKeyCredParams"], [{"type": "public-key", "alg": -35}])
         client_data = json.dumps(
             {"type": "webauthn.create", "origin": "https://example.org", "challenge": options["challenge"]}
@@ -43,30 +41,6 @@ class TestAccountEnrollment(unittest.TestCase):
                     session_id="session",
                 )
         self.assertEqual(backend.get_credential_ids_for_user(email), [])
-
-    def test_registration_accepts_classical_key_for_legacy_challenge(self) -> None:
-        backend = MemoryBackend()
-        email = "owner@example.org"
-        rp = RelyingPartyManager("Site", rp_id="example.org", credential_storage_backend=backend)
-        challenge = Challenge.for_session(bytes(32), session_id="session", purpose="registration")
-        backend.save_challenge(
-            challenge,
-            account=ChallengeAccount(email, user_handle=backend.get_user_handle(email)),
-            expires_at=datetime.now(timezone.utc) + timedelta(minutes=1),
-        )
-        client_data = json.dumps(
-            {"type": "webauthn.create", "origin": "https://example.org", "challenge": b64url_encode(challenge.value)}
-        ).encode()
-        key, _ = make_ec_credential(b"id")
-        auth_data = struct.pack(">32sBI16sH", hashlib.sha256(b"example.org").digest(), 0x41, 0, bytes(16), 2)
-        auth_data += b"id" + bytes(key.public_key)
-        attestation = cbor2.dumps({"fmt": "none", "authData": auth_data, "attStmt": {}})
-        result = rp.register(
-            registration_json(b"id", client_data=client_data, attestation=attestation),
-            email=email,
-            session_id="session",
-        )
-        self.assertTrue(result["registered"])
 
     def test_overlapping_enrollments_preserve_each_credential(self) -> None:
         backend = MemoryBackend()

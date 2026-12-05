@@ -90,10 +90,6 @@ key data and 4,627 bytes of raw signature data, plus WebAuthn framing and base64
 See `RFC 9964 §5 <https://www.rfc-editor.org/rfc/rfc9964.html#section-5>`_ and the
 `WebAuthn public key accessor <https://www.w3.org/TR/webauthn-3/#sctn-public-key-easy>`_.
 
-If you use a custom storage backend, persist ``ChallengeAccount.offered_algorithms`` with each registration
-challenge and return it at verification. This lets PyWARP check which algorithms the issuing server offered.
-The bundled DynamoDB backend handles this field automatically.
-
 Storage backends
 ----------------
 

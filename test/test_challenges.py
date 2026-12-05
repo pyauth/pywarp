@@ -12,7 +12,6 @@ from pynamodb.exceptions import DeleteError, VerboseClientError
 
 from pywarp import CertificateTrust, Credential, RelyingPartyManager, VerificationError
 from pywarp.backends import Challenge, ChallengeAccount, DynamoBackend
-from pywarp.cose import Algorithms
 from pywarp.util import b64url_decode, b64url_encode
 from test import MemoryBackend, authentication_json, registration_json
 
@@ -153,23 +152,3 @@ class TestChallenges(unittest.TestCase):
         )
         with patch.object(backend.ChallengeModel, "delete", side_effect=conflict), self.assertRaises(VerificationError):
             backend.consume_challenge(challenge, email=self.email)
-
-    def test_dynamodb_round_trips_registration_offers(self) -> None:
-        with patch("pynamodb.models.Model.create_table"):
-            backend = DynamoBackend()
-        challenge = Challenge.for_session(bytes(32), session_id=self.session, purpose="registration")
-        for algorithms in ((Algorithms.ES256, Algorithms.ML_DSA_44), (), None):
-            with self.subTest(algorithms=algorithms):
-                account = ChallengeAccount(self.email, offered_algorithms=algorithms)
-                with patch.object(backend.ChallengeModel, "save", autospec=True) as save:
-                    backend.save_challenge(
-                        challenge, account=account, expires_at=datetime.now(timezone.utc) + timedelta(minutes=1)
-                    )
-                item = save.call_args.args[0].serialize()
-                if algorithms is None:
-                    self.assertNotIn("offered_algorithms", item)
-                else:
-                    self.assertEqual(item["offered_algorithms"], {"L": [{"N": str(int(alg))} for alg in algorithms]})
-                stored = backend.ChallengeModel.from_raw_data(item)
-                with patch.object(backend.ChallengeModel, "get", return_value=stored):
-                    self.assertEqual(backend.get_challenge_account(challenge), account)

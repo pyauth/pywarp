@@ -3,12 +3,6 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Flask passkey demo</title>
-<style>
-  body { font: 1rem/1.5 Inter, system-ui, sans-serif; margin: 2rem auto; max-width: 32rem; padding: 0 1rem; }
-  form { display: grid; gap: .5rem; margin: 2rem 0; }
-  input { box-sizing: border-box; width: 100%; }
-  input, button { font: inherit; padding: .4rem; }
-</style>
 <main>
   <h1>Flask passkey demo</h1>
   {% if session.email %}<p>Signed in as {{ session.email }}.</p>{% endif %}

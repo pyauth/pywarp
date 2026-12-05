@@ -1,5 +1,6 @@
 import os
 from hmac import compare_digest
+from urllib.parse import urlsplit
 
 from flask import Flask, render_template, request, session
 from flask_sqlalchemy import SQLAlchemy
@@ -16,17 +17,20 @@ def create_app() -> Flask:
         SESSION_COOKIE_SECURE=True,
         SESSION_COOKIE_SAMESITE="Lax",
     )
-    account = os.environ["PYWARP_ACCOUNT_EMAIL"]
+    origin = os.environ.get("PYWARP_ORIGIN", "https://localhost:5000")
+    account = os.environ.get("PYWARP_ACCOUNT_EMAIL", "owner@example.org")
     enrollment_token = os.environ["PYWARP_ENROLLMENT_TOKEN"].encode()
     if not app.secret_key or not account or not enrollment_token:
         raise ValueError("Configure a secret key, account email and enrollment token")
     db = SQLAlchemy(app)
     with app.app_context():
+        backend = FlaskSQLAlchemyBackend(db)
         rp = RelyingPartyManager(
             "Flask passkey demo",
-            rp_id=os.environ["PYWARP_RP_ID"],
-            expected_origins=[os.environ["PYWARP_ORIGIN"]],
-            credential_storage_backend=FlaskSQLAlchemyBackend(db),
+            rp_id=os.environ.get("PYWARP_RP_ID", urlsplit(origin).hostname or ""),
+            expected_origins=[origin],
+            credential_storage_backend=backend,
+            require_user_verification=True,
         )
 
     def enrollment_email() -> str | None:
@@ -41,7 +45,7 @@ def create_app() -> Flask:
 
     @app.cli.command("init-db")
     def init_db() -> None:
-        FlaskSQLAlchemyBackend.metadata.create_all(db.engine)
+        backend.metadata.create_all(db.engine)
 
     @app.get("/")
     def index() -> str:

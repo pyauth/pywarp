@@ -30,6 +30,7 @@ class _AuthenticationOptions(TypedDict, total=False):
     rpId: str
     timeout: int
     allowCredentials: list[dict[str, str]]
+    userVerification: Literal["required"]
     extensions: dict[str, object]
 
 
@@ -191,6 +192,17 @@ class RelyingPartyManager:
         if auth_data.rp_id_hash != hashlib.sha256(self.rp_id.encode("ascii")).digest():
             raise AuthenticatorDataError("Unexpected authenticator RP ID hash")
 
+    def _save_challenge(
+        self, challenge: Challenge, *, account: ChallengeAccount, require_user_verification: bool
+    ) -> None:
+        backend = self.storage_backend
+        expires_at = datetime.now(timezone.utc) + self.challenge_lifetime
+        if require_user_verification:
+            backend.save_challenge(challenge, account=account, expires_at=expires_at, require_user_verification=True)
+        else:
+            # Existing backends can continue issuing attempts under the default policy.
+            backend.save_challenge(challenge, account=account, expires_at=expires_at)
+
     def get_registration_options(
         self,
         email: str,
@@ -198,9 +210,13 @@ class RelyingPartyManager:
         display_name: str | None = None,
         icon: str | None = None,
         session_id: str,
+        require_user_verification: bool = False,
         prf: PRFInputs | None = None,
     ) -> dict[str, object]:
-        """Return registration options that prefer a discoverable credential for email-first sign-in."""
+        """Prefer a discoverable credential for email-first sign-in.
+
+        Set ``require_user_verification=True`` to request and enforce UV for this registration.
+        """
         challenge = Challenge.for_session(
             secrets.token_bytes(self.challenge_size), session_id=session_id, purpose="registration"
         )
@@ -209,6 +225,9 @@ class RelyingPartyManager:
         if not isinstance(user_handle, bytes) or not 1 <= len(user_handle) <= 64 or user_handle == email.encode():
             raise CredentialError("Enrollment requires an opaque user handle of 1 to 64 bytes")
 
+        selection = {"residentKey": "preferred"}
+        if require_user_verification:
+            selection["userVerification"] = "required"
         options: dict[str, object] = {
             "challenge": b64url_encode(challenge.value),
             "rp": {
@@ -224,16 +243,16 @@ class RelyingPartyManager:
             "pubKeyCredParams": [{"type": "public-key", "alg": alg} for alg in _CREDENTIAL_ALGORITHMS],
             "timeout": int(self.challenge_lifetime.total_seconds() * 1000),
             "excludeCredentials": _credential_descriptors(backend.get_credential_ids_for_user(email)),
-            "authenticatorSelection": {"residentKey": "preferred"},
+            "authenticatorSelection": selection,
             "attestation": self._attestation,
         }
         if prf is not None:
             options["extensions"] = {"prf": prf.as_json()}
 
-        backend.save_challenge(
+        self._save_challenge(
             challenge,
             account=ChallengeAccount(email, user_handle=user_handle),
-            expires_at=datetime.now(timezone.utc) + self.challenge_lifetime,
+            require_user_verification=require_user_verification,
         )
         return options
 
@@ -243,12 +262,14 @@ class RelyingPartyManager:
         *,
         session_id: str,
         credential_ids: Collection[bytes] | None = None,
+        require_user_verification: bool = False,
         prf: PRFInputs | None = None,
     ) -> _AuthenticationOptions:
         """Start email-first sign-in with a discoverable credential.
 
         By default, every email receives the same options apart from a fresh
         challenge. PyWARP checks that the credential belongs to that account at sign-in.
+        Set ``require_user_verification=True`` to require the UV flag in the signed assertion.
 
         Once the application has established the account (for example, by checking a
         password), it can supply credential IDs for non-discoverable security keys.
@@ -282,19 +303,25 @@ class RelyingPartyManager:
         if prf is not None:
             options["extensions"] = {"prf": prf.as_json(allowed_ids=credential_ids or ())}
 
-        backend.save_challenge(
-            challenge,
-            account=account,
-            expires_at=datetime.now(timezone.utc) + self.challenge_lifetime,
-        )
+        if require_user_verification:
+            options["userVerification"] = "required"
+        self._save_challenge(challenge, account=account, require_user_verification=require_user_verification)
         return options
 
     # https://www.w3.org/TR/webauthn-3/#sctn-registering-a-new-credential
-    def register(self, credential_json: Mapping[str, object], *, email: str, session_id: str) -> dict[str, bool]:
+    def register(
+        self,
+        credential_json: Mapping[str, object],
+        *,
+        email: str,
+        session_id: str,
+        require_user_verification: bool = False,
+    ) -> dict[str, bool]:
         """Register the credential returned by ``navigator.credentials.create()`` for the supplied email.
 
         Pass the parsed JSON body produced by the browser's ``credential.toJSON()``.
         PyWARP decodes the base64url fields and uses the original client data bytes.
+        The server enforces UV if the issued challenge or this endpoint requires it.
 
         .. code-block:: python
 
@@ -321,8 +348,10 @@ class RelyingPartyManager:
         self._verify_rp_binding(client_data, auth_data=authenticator_data)
         if not authenticator_data.user_present:
             raise AuthenticatorDataError("Registration requires user presence")
-        # If user verification is required for this registration,
-        # verify that the User Verified bit of the flags in authData is set.
+        if (account.require_user_verification or require_user_verification) and (
+            not authenticator_data.user_verified or fmt == "fido-u2f"
+        ):
+            raise AuthenticatorDataError("Registration requires user verification")
         if fmt == "none":
             if not self._allow_none_attestation:
                 raise AttestationError("None attestation is disabled")
@@ -379,10 +408,13 @@ class RelyingPartyManager:
         *,
         email: str | None = None,
         session_id: str,
+        require_user_verification: bool = False,
     ) -> VerifiedAssertion:
         """Verify the browser assertion and return the account bound to the challenge.
 
         Pass the parsed ``credential.toJSON()`` result from ``navigator.credentials.get()``.
+        Set ``require_user_verification=True`` for an endpoint that requires signed UV
+        on every assertion. A challenge issued with required UV always enforces it.
         If PRF results are used for client-side encryption, remove
         ``clientExtensionResults.prf.results`` in the browser before sending the credential.
 
@@ -417,6 +449,8 @@ class RelyingPartyManager:
         self._verify_rp_binding(client_data, auth_data=auth_data)
         if not auth_data.user_present:
             raise AuthenticatorDataError("Authentication requires user presence")
+        if (account.require_user_verification or require_user_verification) and not auth_data.user_verified:
+            raise AuthenticatorDataError("Authentication requires user verification")
         credential = backend.get_credential_for_user(account.email, credential_id=raw_id)
         if credential.id != raw_id:
             raise CredentialError("Credential ID does not match the stored credential")

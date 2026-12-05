@@ -1,22 +1,26 @@
 PyWARP: Python Web Authentication Relying Party library
 =======================================================
 
-**PyWARP** lets a Python web application register credentials and sign in users with
-`WebAuthn <https://www.w3.org/TR/webauthn-3/>`_. The application is the *relying party* (RP).
-It sends a challenge to the browser and verifies the response. PyWARP aims to make these
-operations straightforward to use through sensible defaults and trusted dependencies.
+**PyWARP** is an implementation of the W3C `WebAuthn <https://www.w3.org/TR/webauthn-3/>`_ standard's Relying Party
+component in Python. The WebAuthn standard is used to provide advanced authentication security for two-factor,
+multifactor and passwordless authentication models through the use of dedicated hardware security keys and biometric
+devices such as `Yubico YubiKey <https://www.yubico.com/>`_,
+`Google Titan <https://store.google.com/us/product/titan_security_key_kit>`_,
+`TPM <https://en.wikipedia.org/wiki/Trusted_Platform_Module>`_, and
+`Touch ID <https://en.wikipedia.org/wiki/Touch_ID>`_. PyWARP's design goal is to provide an
+`ergonomic <https://github.com/google/mundane/blob/master/DESIGN.md>`_ and intuitive API to guide the implementer with good
+defaults and trusted dependencies.
 
-At registration, the user's *authenticator* creates a credential with a public and a private key.
-The application stores the credential ID and public key. At sign-in, the authenticator uses the
-private key to sign data that includes the application's fresh challenge. The browser sends this
-signed response, called an *authentication assertion*, to the application. PyWARP checks the
-signature with the stored public key. The private key stays under the authenticator's control.
+Compared to earlier two-factor standards like HOTP (`RFC 4226 <https://tools.ietf.org/html/rfc4226>`_) and TOTP
+(`RFC 6238 <https://tools.ietf.org/html/rfc6238>`_), the
+`FIDO U2F <https://en.wikipedia.org/wiki/Universal_2nd_Factor>`_ profile of WebAuthn uses asymmetric cryptography to
+avoid using a shared secret design, which strengthens your authentication solution against server-side attacks. Hardware
+U2F also sequesters the client secret in a dedicated single-purpose device, which strengthens your clients against
+client-side attacks. And by automating scoping of credentials to relying party IDs (application origin/domain names),
+WebAuthn/U2F adds protection against phishing attacks.
 
-An authenticator can be a hardware security key or a device's built-in authenticator.
-For example, a Mac can use Touch ID to verify the user before signing. A *discoverable*
-credential is one the authenticator can find for an RP without receiving its credential ID.
-Passkeys are discoverable credentials. A hardware security key can also hold non-discoverable
-credentials, which need their IDs supplied at sign-in.
+PyWARP implements the *Relying Party* component of WebAuthn. A Relying Party is a server-side application that instructs
+the browser (user agent) to use WebAuthn APIs to authenticate its users.
 
 The `Django <https://github.com/pyauth/pywarp/tree/main/examples/django>`__,
 `FastAPI <https://github.com/pyauth/pywarp/tree/main/examples/fastapi>`__, and

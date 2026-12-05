@@ -274,29 +274,19 @@ From a checkout, install the documentation dependencies and build the HTML site:
 Django and Django REST Framework
 --------------------------------
 
-Install the integration with ``pip install "pywarp[django]"``. Add ``"pywarp.django"`` to
-``INSTALLED_APPS`` and apply ``python manage.py migrate``. The ``DjangoBackend`` stores credentials,
-opaque user handles, signature counters, and pending challenges in your Django database. It accepts a
-database alias (default ``"default"``), which must contain all three tables. Use SQLite or PostgreSQL.
-It checks expiry on every challenge operation. Call ``backend.purge_expired_challenges()`` periodically
-to reclaim rows from abandoned ceremonies.
-
-When upgrading from the initial integration, run ``migrate`` to add the per-challenge user verification
-policy. Existing attempts keep the previous default. Deploy the updated backend on all workers before
-issuing challenges that require user verification.
-
-The optional DRF views work with Django authentication, CSRF middleware, and server-side sessions.
-Mount the routes in your URL configuration:
+Install the Django REST Framework adapter with ``pip install "pywarp[django]"``.
+It provides ceremony views for projects using Django authentication, CSRF middleware, and
+server-side sessions. Configure the relying party with your application's credential storage
+backend and mount the views in your URL configuration.
 
 .. code-block:: python
 
     from django.urls import include, path
     from pywarp import RelyingPartyManager
-    from pywarp.django.backend import DjangoBackend
-    from pywarp.django.views import ceremony_urls
-    from .accounts import enrollment_email, sign_in
+    from pywarp.django import ceremony_urls
+    from .accounts import credential_backend, enrollment_email, sign_in
 
-    rp = RelyingPartyManager("My site", rp_id="login.example.org", credential_storage_backend=DjangoBackend(),
+    rp = RelyingPartyManager("My site", rp_id="login.example.org", credential_storage_backend=credential_backend,
                              require_user_verification=True)
     routes = ceremony_urls(rp, enrollment_email=enrollment_email, on_verified=sign_in)
     urlpatterns = [path("webauthn/", include(routes))]
@@ -316,8 +306,9 @@ attestation settings, PRF inputs, or a credential allowlist.
 Deploying the Django example
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 
-The checkout includes a browser interface and WSGI application under ``examples/django``.
-From the repository root on a POSIX host:
+The standalone WSGI app in ``examples/django`` includes a browser interface. Its
+``passkeys`` app contains the example's ORM storage backend, models, and migrations.
+Run these commands from the repository root on a POSIX host.
 
 .. code-block:: sh
 

@@ -34,6 +34,7 @@ def create_app() -> FastAPI:
         rp_id=rp_id,
         expected_origins=[origin],
         credential_storage_backend=backend,
+        require_user_verification=True,
     )
     backend.metadata.create_all(engine)
     with engine.begin() as connection:
@@ -66,7 +67,7 @@ def create_app() -> FastAPI:
     def registration_options(email: Email, *, request: Request) -> dict[str, object]:
         if backend.get_credential_ids_for_user(email):
             raise already_registered()
-        options = rp.get_registration_options(email, session_id=session_id(request), require_user_verification=True)
+        options = rp.get_registration_options(email, session_id=session_id(request))
         if options["excludeCredentials"]:
             raise already_registered()
         return options
@@ -85,14 +86,7 @@ def create_app() -> FastAPI:
         credential_ids = backend.get_credential_ids_for_user(email)
         if not credential_ids:
             raise HTTPException(status_code=400, detail="No security key is registered for this email.")
-        return dict(
-            rp.get_authentication_options(
-                email,
-                session_id=session_id(request),
-                credential_ids=credential_ids,
-                require_user_verification=True,
-            )
-        )
+        return dict(rp.get_authentication_options(email, session_id=session_id(request), credential_ids=credential_ids))
 
     @app.post("/webauthn/authenticate")
     def authenticate(credential: AuthenticationCredential, *, request: Request) -> dict[str, object]:

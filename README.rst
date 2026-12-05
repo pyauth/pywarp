@@ -102,7 +102,8 @@ your framework's session cookie. The helper reuses one ID for that browser sessi
 call generates a fresh challenge bound to the session. PyWARP rejects expired or reused
 challenges. On ``VerificationError``, fail the request before changing login state.
 
-The start handler returns JSON options. In the browser, pass those options to
+The start handler returns a JSON-ready dictionary. Its Python type is
+``pywarp.RegistrationOptions`` or ``pywarp.AuthenticationOptions``. In the browser, pass those options to
 the appropriate function below and POST its result as JSON to the finish handler
 with the same session cookie and the framework's CSRF protection.
 
@@ -168,11 +169,16 @@ is the integer COSE algorithm ID for the credential's public key. PyWARP supplie
 the verified account handle even when the authenticator omits ``userHandle`` on
 sign-in. Check that the returned account is active before creating its login session.
 
-These sign-in options omit credential IDs to keep the account's enrolled credentials private.
-Once the application has established the account, for example by checking a password, it can
-pass that account's enrolled IDs to ``start_authentication`` in ``credential_ids`` as shown below.
-The standalone demos send those IDs for the email entered on the form so non-discoverable
-credentials work there too. Doing this before authentication can reveal whether an email is enrolled.
+These sign-in options and the packaged Django, FastAPI and Flask sign-in routes omit
+``allowCredentials`` to keep the account's enrolled credential IDs private. A browser can
+select only a discoverable credential in this flow. The standalone demos send stored IDs
+for the email entered on the form so non-discoverable credentials work there too. Doing
+this before authentication can reveal whether an email is enrolled.
+
+For MFA or step-up, use an application route that obtains the account from the pending
+login or authenticated session. Pass its enrolled IDs in ``credential_ids``, bind the
+challenge to the pending action, and supply the expected account at completion, as in
+`Use a credential for multifactor or step-up authentication`_.
 
 Enroll another credential for a signed-in account
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
@@ -254,26 +260,57 @@ See `RFC 9964 §5 <https://www.rfc-editor.org/rfc/rfc9964.html#section-5>`_ and 
 Storage backends
 ----------------
 
-Pass a ``CredentialStorageBackend`` instance to ``RelyingPartyManager``.
-PyWARP includes SQLAlchemy and DynamoDB implementations. A custom backend
-must implement ``get_or_create_user_handle`` to return the same opaque user handle across an
-account's credentials. It also stores the credential IDs and public keys and keeps pending
-challenges. See the
-`backend interface <https://github.com/pyauth/pywarp/blob/main/pywarp/backends.py>`_ and the
-`SQLAlchemy implementation <https://github.com/pyauth/pywarp/blob/main/pywarp/sqlalchemy.py>`_
-for the method contracts.
+Pass a backend to ``RelyingPartyManager`` as ``credential_storage_backend``.
+PyWARP provides ``SQLAlchemyBackend`` and ``DynamoBackend``. To use a different
+store, subclass ``pywarp.backends.CredentialStorageBackend`` and implement its
+eight abstract methods. Keep account and credential records across sessions.
+Give each pending challenge its own record so parallel attempts can finish
+independently.
 
-Implement ``save_challenge(challenge, *, account, expires_at)`` to store the
-session binding, ceremony purpose and deadline together with the ``AccountSnapshot``.
-The snapshot records the account, eligible credential IDs and user-verification requirement
-when the challenge is issued. Read it from
-``get_challenge_account``. Enforce expiry and single use at consumption.
-``complete_assertion`` must atomically consume the challenge and update the
-signature counter for the still-enrolled credential.
+**Accounts and credentials**
 
-With ``SQLAlchemyBackend``, schedule ``backend.purge_expired_challenges()`` as
-periodic database maintenance. Reads and completions enforce the deadline
-between cleanups.
+* ``get_or_create_user_handle`` returns the account's persistent opaque handle (1 to 64
+  bytes). Generate it on first use and reuse it for every credential on that account,
+  including during concurrent enrollments.
+* ``get_credential_ids_for_user`` lists the account's enrolled credential IDs as
+  ``list[bytes]``. Return an empty list for a new account.
+* ``add_credential_for_user`` saves a credential's byte ID, CBOR-encoded public
+  key (``bytes(credential.public_key)``) and initial integer signature counter.
+  Insert atomically and enforce uniqueness of the ID within the account. Another
+  account may already hold the same ID.
+* ``get_credential_for_user`` looks up both email and credential ID. Rebuild the
+  result as ``pywarp.Credential(credential_id, credential_public_key=stored_key)``.
+  Raise ``CredentialError`` if the account does not own the credential.
+
+**Pending challenges**
+
+* ``save_challenge`` inserts the ``Challenge`` (value, session binding and
+  purpose), the ``expires_at`` timestamp and the ``AccountSnapshot`` together. Save the email, eligible credential IDs, optional user
+  handle and user-verification requirement. Reject a collision with an existing
+  challenge.
+* ``get_challenge_account`` returns the saved snapshot for a matching challenge
+  value, binding and purpose. Check expiry on every read.
+* ``consume_challenge`` checks the challenge, account and expiry, then consumes
+  the challenge in one transaction or conditional write. Only one caller can succeed.
+* ``complete_assertion`` consumes the matching authentication challenge and
+  advances the still-enrolled credential's counter atomically. Check the account,
+  credential ID and public key. Accept two zero counters or a new counter greater
+  than the stored one. A failed check must leave both records unchanged.
+
+Raise ``ChallengeError`` for an invalid, expired or consumed challenge.
+The base class implements ``get_authentication_account`` by looking up the enrolled
+IDs and their user handle. An unknown email returns an empty snapshot without
+creating an account. Implement ``replace_credential_for_user`` only if your
+application supports key rotation. After the application authorizes replacement,
+atomically replace the expected credential with an unused ID on the same account.
+
+For a working implementation, see the
+`SQLAlchemy backend <https://github.com/pyauth/pywarp/blob/main/pywarp/sqlalchemy.py>`_.
+Its ``purge_expired_challenges()`` method removes abandoned records during
+scheduled maintenance. To check a custom backend, use the
+`shared backend contract tests <https://github.com/pyauth/pywarp/blob/main/test/backend_contract.py>`_.
+The `SQLAlchemy test case <https://github.com/pyauth/pywarp/blob/main/test/test_sqlalchemy_backend.py>`_
+shows how to supply a fresh backend for each test.
 
 FastAPI
 -------
@@ -299,6 +336,41 @@ for both enrollment requests. On successful sign-in, the router calls
   Send ``credential.toJSON()`` to ``/webauthn/authenticate``. The sign-in callback receives the account
   bound to the completed ceremony.
 
+The router calls ``on_sign_in`` as a regular synchronous Python function. It can
+set a cookie or response header. For a login service that needs ``await`` or its
+own dependencies, the application can provide the finish route itself. In this
+alternative to mounting the bundled routes, ``get_session_id`` returns the session
+ID used at the start. The application's account service checks that the account
+can sign in and issues its session cookie.
+
+.. code-block:: python
+
+    from typing import Annotated
+
+    from fastapi import Depends, HTTPException, Response
+    from starlette.concurrency import run_in_threadpool
+
+    from pywarp import CredentialIdentity, VerificationError
+    from pywarp.fastapi import AuthenticationCredential, CredentialIdentityResponse
+    from .accounts import AccountService, get_accounts, get_session_id
+
+    @app.post("/webauthn/authenticate", response_model=CredentialIdentityResponse)
+    async def finish_sign_in(
+        credential: AuthenticationCredential,
+        *,
+        response: Response,
+        session_id: Annotated[str, Depends(get_session_id)],
+        accounts: Annotated[AccountService, Depends(get_accounts)],
+    ) -> CredentialIdentity:
+        try:
+            identity = await run_in_threadpool(
+                rp.finish_authentication, credential.model_dump(), session_id=session_id
+            )
+        except VerificationError as exc:
+            raise HTTPException(status_code=400, detail="WebAuthn ceremony failed") from exc
+        await accounts.start_session(identity["email"], response=response)
+        return identity
+
 The ``examples/fastapi`` app uses SQLite and a signed session cookie. From a checkout,
 start it with a trusted localhost TLS certificate and a session signing secret::
 
@@ -318,22 +390,24 @@ per email. Successful sign-in starts a signed session. For deployment, set
 Flask integration
 -----------------
 
-Install ``pywarp[flask]`` to use Flask-SQLAlchemy with the WebAuthn blueprint. Initialize the manager with the
-application's configured database engine inside a Flask application context. Supply the hostname and HTTPS origin
-that the browser will use. The application owns enrollment authorization and the login session.
+Install ``pywarp[flask]`` for the WebAuthn blueprint. Pass a relying party
+configured with your storage backend. If your app uses Flask-SQLAlchemy, build
+``SQLAlchemyBackend`` with the engine from the app's context.
 
 .. code-block:: python
 
     from flask import session
+
     from pywarp import RelyingPartyManager
-    from pywarp.flask import FlaskSQLAlchemyBackend, create_blueprint
+    from pywarp.flask import create_blueprint
+    from pywarp.sqlalchemy import SQLAlchemyBackend
 
     # app and db are the application's Flask and Flask-SQLAlchemy instances.
     with app.app_context():
-        backend = FlaskSQLAlchemyBackend(db)
-        rp = RelyingPartyManager(
-            "Example", rp_id="example.org", credential_storage_backend=backend, require_user_verification=True
-        )
+        backend = SQLAlchemyBackend(db.engine)
+    rp = RelyingPartyManager(
+        "Example", rp_id="example.org", credential_storage_backend=backend, require_user_verification=True
+    )
 
     def enrollment_email():
         # Set by the application's existing account-authorization flow.
@@ -345,15 +419,27 @@ that the browser will use. The application owns enrollment authorization and the
 
     app.register_blueprint(create_blueprint(rp, enrollment_email=enrollment_email, on_sign_in=login))
 
-Create the PyWARP tables during database setup with ``FlaskSQLAlchemyBackend.metadata.create_all(db.engine)`` or include
-that metadata in your migrations. Configure Flask's ``SECRET_KEY`` and serve the app over HTTPS. The blueprint binds
-challenges to a random identifier stored in the Flask session. Applications with their own session identifiers can
-supply a ``session_id`` callback to ``create_blueprint``.
+During database setup, call ``backend.metadata.create_all(db.engine)`` inside an
+app context or include the metadata in your migrations. Configure Flask's
+``SECRET_KEY`` and serve the app over HTTPS. By default, the blueprint binds
+each challenge to a random identifier in the Flask session. To use an existing
+session identifier, supply a ``session_id`` callback.
 
-All four routes accept JSON POST requests. Send ``{}`` to ``/webauthn/register/options`` and the browser credential's
-``toJSON()`` result to ``/webauthn/register``. Both routes obtain the account from ``enrollment_email``. To sign in,
-send ``{"email": "user@example.org"}`` to ``/webauthn/authenticate/options`` and the resulting browser credential to
-``/webauthn/authenticate``. After authentication succeeds, the blueprint calls ``on_sign_in(identity)``.
+All four routes accept JSON POST requests. Send ``{}`` to
+``/webauthn/register/options`` and the browser's ``credential.toJSON()`` to
+``/webauthn/register``. Both routes obtain the authorized account from
+``enrollment_email()``. To sign in, send ``{"email": "user@example.org"}`` to
+``/webauthn/authenticate/options`` and the resulting credential to
+``/webauthn/authenticate``. After verification, ``on_sign_in(identity)``
+establishes the application's login session. If your application restricts
+which accounts may sign in, check that policy in the callback and call
+``abort(403)`` to deny access. Both finish routes return the identity as JSON.
+
+WebAuthn verification failures return HTTP 400 with
+``{"error": "WebAuthn verification failed"}``. HTTP errors raised inside a
+matched route also return a JSON ``error`` message with their status and
+headers. Flask handles unmatched URLs and methods according to the app's
+routing and error configuration.
 
 Example Flask app
 -----------------
@@ -366,7 +452,7 @@ USB security keys and built-in authenticators such as the one on a Mac can find 
 
 From a source checkout, initialize the database and start a local HTTPS server::
 
-    python -m pip install ".[flask]"
+    python -m pip install ".[flask]" "Flask-SQLAlchemy>=3.1.0"
     export PYWARP_SECRET_KEY="$(python -c 'import secrets; print(secrets.token_hex(32))')"
     flask --app examples/flask/app.py init-db
     flask --app examples/flask/app.py run --cert=adhoc
@@ -420,6 +506,32 @@ object to ``register/options``, or an object containing ``email`` to ``authentic
 the browser's ``credential.toJSON()`` result directly to ``register`` or ``authenticate``. The manager
 owns WebAuthn verification and can also be used directly when the application supplies custom
 attestation settings, PRF inputs, or a credential allowlist.
+
+The four URL names are ``pywarp-start-registration``, ``pywarp-finish-registration``,
+``pywarp-start-authentication`` and ``pywarp-finish-authentication``. Use them with
+Django's ``reverse()``. DRF's built-in OpenAPI generator describes the JSON request
+and successful HTTP 200 response for each operation. Install ``inflection`` and
+``uritemplate`` to run the generator.
+
+To apply a DRF policy to an individual route, mount its view directly. For example,
+an application can apply its existing sign-in throttle to the options endpoint::
+
+    from django.urls import path
+    from pywarp.django import StartAuthenticationView
+    from .accounts import SignInThrottle
+
+    urlpatterns = [
+        path(
+            "webauthn/authenticate/options",
+            StartAuthenticationView.as_view(manager=rp, throttle_classes=[SignInThrottle]),
+            name="pywarp-start-authentication",
+        ),
+    ]
+
+Mount ``StartRegistrationView`` and ``FinishRegistrationView`` with ``manager`` and
+``enrollment_email``, and ``FinishAuthenticationView`` with ``manager`` and ``on_sign_in``.
+All four views can also be subclassed. Both registration views require an authenticated
+user by default. Keep enrollment authorization on both routes when supplying your own policies.
 
 Deploying the Django example
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~

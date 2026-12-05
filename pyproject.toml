@@ -26,6 +26,7 @@ dependencies = [
     "cbor2 >= 6.3.0, < 7",
     "cryptography >= 50.0.2",
     "requests >= 2.34.2, < 3",
+    "typing-extensions >= 4.1",
 ]
 
 [project.urls]
@@ -43,6 +44,8 @@ tests = [
     "build",
     "django-stubs",
     "djangorestframework-stubs",
+    "inflection",
+    "uritemplate",
     "pywarp[django]",
     "coverage",
     "mypy",
@@ -52,10 +55,11 @@ tests = [
     "pywarp[dynamodb]",
     "ruff",
     "pywarp[flask]",
+    "Flask-SQLAlchemy >= 3.1.0",
     "wheel",
 ]
 docs = ["furo", "sphinx"]
-flask = ["Flask-SQLAlchemy >= 3.1.0"]
+flask = ["Flask >= 2.2.5"]
 
 [build-system]
 requires = ["hatchling>=1.27", "hatch-vcs"]

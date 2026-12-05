@@ -1,4 +1,4 @@
-"""Django REST Framework routes for WebAuthn registration and sign-in."""
+"""Django REST Framework views for WebAuthn registration and sign-in."""
 
 from collections.abc import Callable
 from secrets import token_urlsafe
@@ -7,20 +7,19 @@ from typing import Protocol
 from django.contrib.sessions.backends.signed_cookies import SessionStore as CookieSessionStore
 from django.core.exceptions import ImproperlyConfigured
 from django.urls import URLPattern, path
-from rest_framework import serializers
+from django.utils.decorators import method_decorator
+from django.views.decorators.cache import never_cache
 from rest_framework.authentication import SessionAuthentication
-from rest_framework.decorators import api_view, authentication_classes, parser_classes, permission_classes
 from rest_framework.exceptions import ValidationError
 from rest_framework.parsers import JSONParser
 from rest_framework.permissions import AllowAny, IsAuthenticated
 from rest_framework.request import Request
 from rest_framework.response import Response
+from rest_framework.views import APIView
 
 from pywarp import CredentialIdentity, RelyingPartyManager, VerificationError
 
-
-class _AuthenticationOptions(serializers.Serializer[dict[str, str]]):
-    email = serializers.EmailField(max_length=254)
+from . import _django_schema as schemas
 
 
 class SignInHandler(Protocol):
@@ -46,59 +45,138 @@ def _session_id(request: Request) -> str:
     return binding
 
 
+@method_decorator(never_cache, name="dispatch")
+class _CeremonyView(APIView):
+    authentication_classes = [SessionAuthentication]
+    permission_classes = [AllowAny]
+    parser_classes = [JSONParser]
+    manager: RelyingPartyManager | None = None
+
+    def get_manager(self) -> RelyingPartyManager:
+        if self.manager is None:
+            raise ImproperlyConfigured("Supply a RelyingPartyManager when mounting the WebAuthn view.")
+        return self.manager
+
+    def check_permissions(self, request: Request) -> None:
+        super().check_permissions(request)
+        # DRF's built-in session authenticator already checks CSRF when it authenticates a user.
+        # Anonymous sign-in and other authentication policies must also protect the browser session.
+        if type(request.successful_authenticator) is not SessionAuthentication:
+            SessionAuthentication().enforce_csrf(request)
+
+    def handle_exception(self, exc: Exception) -> Response:
+        if isinstance(exc, VerificationError):
+            exc = ValidationError("WebAuthn verification failed.")
+        return super().handle_exception(exc)
+
+
+class _RegistrationView(_CeremonyView):
+    permission_classes = [IsAuthenticated]
+
+    def enrollment_email(self, request: Request) -> str:
+        raise ImproperlyConfigured("Supply enrollment_email to authorize WebAuthn registration.")
+
+
+class StartRegistrationView(_RegistrationView):
+    """Return credential creation options for the account authorized by ``enrollment_email(request)``."""
+
+    schema = schemas._CeremonySchema(
+        "WebAuthnRegistrationOptions",
+        request=schemas.WebAuthnRegistrationRequest,
+        response=schemas.WebAuthnRegistrationOptions,
+    )
+
+    def post(self, request: Request) -> Response:
+        email = self.enrollment_email(request)
+        return Response(self.get_manager().start_registration(email, session_id=_session_id(request)))
+
+
+class FinishRegistrationView(_RegistrationView):
+    """Verify the browser credential for the authorized account and return its credential identity."""
+
+    schema = schemas._CeremonySchema(
+        "WebAuthnRegistration",
+        request=schemas.WebAuthnRegistrationCredential,
+        response=schemas.WebAuthnCredentialIdentity,
+    )
+
+    def post(self, request: Request) -> Response:
+        return Response(
+            self.get_manager().finish_registration(
+                _credential_json(request),
+                expected_email=self.enrollment_email(request),
+                session_id=_session_id(request),
+            )
+        )
+
+
+class StartAuthenticationView(_CeremonyView):
+    """Accept an email and return credential request options tied to the browser session."""
+
+    schema = schemas._CeremonySchema(
+        "WebAuthnAuthenticationOptions",
+        request=schemas.WebAuthnAuthenticationRequest,
+        response=schemas.WebAuthnAuthenticationOptions,
+    )
+
+    def post(self, request: Request) -> Response:
+        data = schemas.WebAuthnAuthenticationRequest(data=request.data)
+        data.is_valid(raise_exception=True)
+        return Response(
+            self.get_manager().start_authentication(data.validated_data["email"], session_id=_session_id(request))
+        )
+
+
+class FinishAuthenticationView(_CeremonyView):
+    """Verify the signed browser assertion and pass the resulting identity to the application's sign-in callback."""
+
+    schema = schemas._CeremonySchema(
+        "WebAuthnAuthentication",
+        request=schemas.WebAuthnAuthenticationCredential,
+        response=schemas.WebAuthnCredentialIdentity,
+    )
+
+    def on_sign_in(self, request: Request, *, identity: CredentialIdentity) -> None:
+        raise ImproperlyConfigured("Supply on_sign_in to establish a Django login.")
+
+    def post(self, request: Request) -> Response:
+        identity = self.get_manager().finish_authentication(_credential_json(request), session_id=_session_id(request))
+        self.on_sign_in(request, identity=identity)
+        return Response(identity)
+
+
 def ceremony_urls(
     manager: RelyingPartyManager,
     *,
     enrollment_email: Callable[[Request], str],
     on_sign_in: SignInHandler,
 ) -> list[URLPattern]:
-    """Build four DRF POST routes for Django sessions, ready to mount with `include()`.
+    """Build four named DRF POST routes for Django sessions, ready to mount with ``include()``.
 
-    `enrollment_email` authorizes enrollment for the authenticated user and returns
-    their unique, verified email. After authentication, ``on_sign_in(request, identity=identity)``
+    Both registration routes call ``enrollment_email(request)`` to authorize enrollment and get
+    the account's unique, verified email. After authentication, ``on_sign_in(request, identity=identity)``
     receives the verified ``CredentialIdentity`` so the application can establish its login session.
     Both callbacks may raise DRF's PermissionDenied to enforce the application's account policy.
+
+    Mount the individual view classes with ``as_view()`` to supply your own per-view DRF policies.
     """
-
-    def start_registration(request: Request) -> object:
-        return manager.start_registration(enrollment_email(request), session_id=_session_id(request))
-
-    def finish_registration(request: Request) -> object:
-        return manager.finish_registration(
-            _credential_json(request), expected_email=enrollment_email(request), session_id=_session_id(request)
-        )
-
-    def start_authentication(request: Request) -> object:
-        data = _AuthenticationOptions(data=request.data)
-        data.is_valid(raise_exception=True)
-        return manager.start_authentication(data.validated_data["email"], session_id=_session_id(request))
-
-    def finish_authentication(request: Request) -> object:
-        identity = manager.finish_authentication(_credential_json(request), session_id=_session_id(request))
-        on_sign_in(request, identity=identity)
-        return identity
-
-    def route(pattern: str, *, handle: Callable[[Request], object], enrollment: bool = False) -> URLPattern:
-        @api_view(["POST"])
-        @authentication_classes([SessionAuthentication])
-        @permission_classes([IsAuthenticated] if enrollment else [AllowAny])
-        @parser_classes([JSONParser])
-        def endpoint(request: Request) -> Response:
-            # SessionAuthentication only checks CSRF automatically for authenticated users.
-            if not request.user.is_authenticated:
-                SessionAuthentication().enforce_csrf(request)
-            try:
-                response = Response(handle(request))
-            except VerificationError as exc:
-                raise ValidationError("WebAuthn verification failed.") from exc
-            response["Cache-Control"] = "no-store"
-            return response
-
-        return path(pattern, endpoint)
-
     return [
-        route("register/options", handle=start_registration, enrollment=True),
-        route("register", handle=finish_registration, enrollment=True),
-        route("authenticate/options", handle=start_authentication),
-        route("authenticate", handle=finish_authentication),
+        path(
+            "register/options",
+            StartRegistrationView.as_view(manager=manager, enrollment_email=enrollment_email),
+            name="pywarp-start-registration",
+        ),
+        path(
+            "register",
+            FinishRegistrationView.as_view(manager=manager, enrollment_email=enrollment_email),
+            name="pywarp-finish-registration",
+        ),
+        path(
+            "authenticate/options", StartAuthenticationView.as_view(manager=manager), name="pywarp-start-authentication"
+        ),
+        path(
+            "authenticate",
+            FinishAuthenticationView.as_view(manager=manager, on_sign_in=on_sign_in),
+            name="pywarp-finish-authentication",
+        ),
     ]

@@ -8,7 +8,11 @@ from fastapi import APIRouter, Depends, HTTPException, Request, Response
 from pydantic import BaseModel, ConfigDict, Field
 
 from .exceptions import VerificationError
-from .rp import CredentialIdentity, RelyingPartyManager
+from .rp import AuthenticationOptions, CredentialIdentity, RegistrationOptions, RelyingPartyManager
+
+
+class _VerificationErrorResponse(BaseModel):
+    detail: str
 
 
 class _AuthenticationOptionsRequest(BaseModel):
@@ -59,7 +63,7 @@ class CredentialIdentityResponse(BaseModel):
 
 
 class SignInHandler(Protocol):
-    """Application callback that establishes a login from the verified identity."""
+    """Synchronous callback that establishes a login using the request or response."""
 
     def __call__(self, identity: CredentialIdentity, /, *, request: Request, response: Response) -> None: ...
 
@@ -82,8 +86,10 @@ class WebAuthnRouter(APIRouter):
     credential JSON. The synchronous ``on_sign_in`` callback receives the verified
     ``CredentialIdentity`` and can use the request and response to establish a login session.
 
-    The router runs the synchronous relying party and sign-in callback in
-    FastAPI's worker pool. FastAPI resolves sync or async dependencies as usual.
+    FastAPI resolves sync or async dependencies and runs the synchronous
+    relying party in its worker pool. The router calls ``on_sign_in`` directly
+    with the verified identity, request and response. Use an application-owned
+    finish route to await an async login service or return a custom response.
     """
 
     def __init__(
@@ -94,12 +100,15 @@ class WebAuthnRouter(APIRouter):
         enrollment_email: Callable[..., str | Awaitable[str]],
         on_sign_in: SignInHandler,
     ) -> None:
-        super().__init__()
+        super().__init__(
+            responses={400: {"description": "WebAuthn ceremony failed", "model": _VerificationErrorResponse}}
+        )
 
-        @self.post("/register/options")
+        # Describe the options without filtering additional WebAuthn fields from the response.
+        @self.post("/register/options", response_model=None, responses={200: {"model": RegistrationOptions}})
         def start_registration(
             *, email: str = Depends(enrollment_email), session: str = Depends(session_id)
-        ) -> dict[str, object]:
+        ) -> RegistrationOptions:
             with _ceremony():
                 return relying_party.start_registration(email, session_id=session)
 
@@ -115,12 +124,12 @@ class WebAuthnRouter(APIRouter):
                     credential.model_dump(), expected_email=email, session_id=session
                 )
 
-        @self.post("/authenticate/options")
+        @self.post("/authenticate/options", response_model=None, responses={200: {"model": AuthenticationOptions}})
         def start_authentication(
             account: _AuthenticationOptionsRequest, *, session: str = Depends(session_id)
-        ) -> dict[str, object]:
+        ) -> AuthenticationOptions:
             with _ceremony():
-                return dict(relying_party.start_authentication(account.email, session_id=session))
+                return relying_party.start_authentication(account.email, session_id=session)
 
         @self.post("/authenticate", response_model=CredentialIdentityResponse)
         def finish_authentication(

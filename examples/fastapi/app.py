@@ -11,7 +11,7 @@ from fastapi.responses import FileResponse, JSONResponse
 from sqlalchemy import create_engine
 from starlette.middleware.sessions import SessionMiddleware
 
-from pywarp import CredentialIdentity, RelyingPartyManager
+from pywarp import AuthenticationOptions, CredentialIdentity, RegistrationOptions, RelyingPartyManager
 from pywarp.exceptions import CredentialError, VerificationError
 from pywarp.fastapi import AuthenticationCredential, CredentialIdentityResponse, RegistrationCredential
 from pywarp.sqlalchemy import SQLAlchemyBackend
@@ -63,8 +63,8 @@ def create_app() -> FastAPI:
     async def ceremony_failed(request: Request, exc: VerificationError) -> JSONResponse:
         return JSONResponse(status_code=400, content={"detail": "WebAuthn ceremony failed"})
 
-    @app.post("/webauthn/register/options")
-    def start_registration(email: Email, *, request: Request) -> dict[str, object]:
+    @app.post("/webauthn/register/options", response_model=None, responses={200: {"model": RegistrationOptions}})
+    def start_registration(email: Email, *, request: Request) -> RegistrationOptions:
         if backend.get_credential_ids_for_user(email):
             raise already_registered()
         options = rp.start_registration(email, session_id=session_id(request))
@@ -83,12 +83,12 @@ def create_app() -> FastAPI:
                 raise already_registered()
             raise
 
-    @app.post("/webauthn/authenticate/options")
-    def start_authentication(email: Email, *, request: Request) -> dict[str, object]:
+    @app.post("/webauthn/authenticate/options", response_model=None, responses={200: {"model": AuthenticationOptions}})
+    def start_authentication(email: Email, *, request: Request) -> AuthenticationOptions:
         credential_ids = backend.get_credential_ids_for_user(email)
         if not credential_ids:
             raise HTTPException(status_code=400, detail="No credential is registered for this email.")
-        return dict(rp.start_authentication(email, session_id=session_id(request), credential_ids=credential_ids))
+        return rp.start_authentication(email, session_id=session_id(request), credential_ids=credential_ids)
 
     @app.post("/webauthn/authenticate", response_model=CredentialIdentityResponse)
     def finish_authentication(credential: AuthenticationCredential, *, request: Request) -> CredentialIdentity:

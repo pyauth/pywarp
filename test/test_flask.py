@@ -15,12 +15,12 @@ from cryptography.hazmat.primitives.asymmetric import ec
 from flask import Flask, session
 from flask.cli import ScriptInfo
 from flask.testing import FlaskClient
-from flask_sqlalchemy import SQLAlchemy
+from werkzeug.exceptions import TooManyRequests
 
 from pywarp import CredentialIdentity, RelyingPartyManager
-from pywarp.flask import FlaskSQLAlchemyBackend, create_blueprint
+from pywarp.flask import create_blueprint
 from pywarp.util import b64url_encode
-from test import authentication_json, make_ec_credential, registration_json
+from test import MemoryBackend, authentication_json, make_ec_credential, registration_json
 
 
 class TestFlaskBlueprint(unittest.TestCase):
@@ -28,12 +28,7 @@ class TestFlaskBlueprint(unittest.TestCase):
 
     def setUp(self) -> None:
         self.app = Flask(__name__)
-        self.app.config.update(TESTING=True, SECRET_KEY="test-key", SQLALCHEMY_DATABASE_URI="sqlite://")
-        db = SQLAlchemy(self.app)
-        with self.app.app_context():
-            backend = FlaskSQLAlchemyBackend(db)
-            backend.metadata.create_all(db.engine)
-            self.addCleanup(db.engine.dispose)
+        self.app.config.update(TESTING=True, SECRET_KEY="test-key")
 
         def enrollment_email() -> str | None:
             email = session.get("authorized_account")
@@ -42,19 +37,41 @@ class TestFlaskBlueprint(unittest.TestCase):
         def sign_in(identity: CredentialIdentity) -> None:
             session["logged_in"] = identity["email"]
 
-        rp = RelyingPartyManager("Flask test", rp_id="example.org", credential_storage_backend=backend)
+        rp = RelyingPartyManager("Flask test", rp_id="example.org", credential_storage_backend=MemoryBackend())
         self.app.register_blueprint(create_blueprint(rp, enrollment_email=enrollment_email, on_sign_in=sign_in))
         self.client = self.app.test_client()
 
     def test_routes_reject_untrusted_enrollment_and_invalid_input(self) -> None:
         for route in ("register/options", "register"):
-            self.assertEqual(self.client.post("/webauthn/" + route, json={"email": self.account}).status_code, 403)
+            response = self.client.post("/webauthn/" + route, json={"email": self.account})
+            self.assertEqual(response.status_code, 403)
+            self.assertEqual(response.get_json(), {"error": "Credential enrollment requires authorization"})
         path = "/webauthn/authenticate/options"
         invalid_payloads: tuple[object, ...] = ({}, {"email": 1}, {"email": "a" * 321}, [])
         for invalid in invalid_payloads:
             with self.subTest(invalid=invalid):
-                self.assertEqual(self.client.post(path, json=invalid).status_code, 400)
-        self.assertEqual(self.client.post(path, data={"email": self.account}).status_code, 415)
+                response = self.client.post(path, json=invalid)
+                self.assertEqual(response.status_code, 400)
+                self.assertIsInstance(response.get_json()["error"], str)
+        malformed = self.client.post(path, data="{", content_type="application/json")
+        self.assertEqual(malformed.status_code, 400)
+        self.assertIsInstance(malformed.get_json()["error"], str)
+        wrong_media_type = self.client.post(path, data={"email": self.account})
+        self.assertEqual(wrong_media_type.status_code, 415)
+        self.assertIsInstance(wrong_media_type.get_json()["error"], str)
+
+    def test_http_error_preserves_headers_and_only_formats_blueprint_requests(self) -> None:
+        @self.app.before_request
+        def rate_limit() -> None:
+            raise TooManyRequests(retry_after=30)
+
+        limited = self.client.post("/webauthn/register/options", json={})
+        self.assertEqual(limited.status_code, 429)
+        self.assertEqual(limited.headers["Retry-After"], "30")
+        self.assertIsInstance(limited.get_json()["error"], str)
+        outside = self.client.get("/elsewhere")
+        self.assertEqual(outside.status_code, 429)
+        self.assertEqual(outside.mimetype, "text/html")
 
     def test_browser_ceremonies(self) -> None:
         vector = json.loads((Path(__file__).parent / "fixtures/webauthn-3.json").read_text())["vectors"][0]
@@ -94,7 +111,9 @@ class TestFlaskBlueprint(unittest.TestCase):
             signature=bytes.fromhex(authentication["signature"]),
         )
         other = self.app.test_client()
-        self.assertEqual(other.post("/webauthn/authenticate", json=credential).status_code, 400)
+        rejected = other.post("/webauthn/authenticate", json=credential)
+        self.assertEqual(rejected.status_code, 400)
+        self.assertEqual(rejected.get_json(), {"error": "WebAuthn verification failed"})
         with other.session_transaction() as saved:
             self.assertNotIn("logged_in", saved)
         result = self.client.post("/webauthn/authenticate", json=credential)

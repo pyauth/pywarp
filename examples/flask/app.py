@@ -6,7 +6,7 @@ from flask import Flask, Response, jsonify, render_template, request, session
 from flask_sqlalchemy import SQLAlchemy
 
 from pywarp import CredentialError, RelyingPartyManager, VerificationError
-from pywarp.flask import FlaskSQLAlchemyBackend
+from pywarp.sqlalchemy import SQLAlchemyBackend
 
 
 def create_app() -> Flask:
@@ -22,7 +22,7 @@ def create_app() -> Flask:
         raise ValueError("Configure PYWARP_SECRET_KEY to sign browser sessions")
     db = SQLAlchemy(app)
     with app.app_context():
-        backend = FlaskSQLAlchemyBackend(db)
+        backend = SQLAlchemyBackend(db.engine)
         rp = RelyingPartyManager(
             "PyWARP Flask demo",
             rp_id=os.environ.get("PYWARP_RP_ID", urlsplit(origin).hostname or ""),

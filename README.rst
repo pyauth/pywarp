@@ -146,6 +146,46 @@ starting the updated application on SQLite or PostgreSQL::
 
     ALTER TABLE pywarp_challenge ADD COLUMN require_user_verification BOOLEAN NOT NULL DEFAULT FALSE;
 
+FastAPI
+-------
+
+Install ``pywarp[fastapi]`` to use the FastAPI router and SQLAlchemy storage backend.
+``WebAuthnRouter`` accepts a configured relying party and mounts four POST endpoints.
+Use application dependencies to identify the browser session and authorize the account
+for both enrollment requests. On successful sign-in, the router passes the verified
+assertion to the application's synchronous session callback.
+
+.. code-block:: python
+
+    from pywarp.fastapi import WebAuthnRouter
+
+    app.include_router(
+        WebAuthnRouter(rp, session_id=get_session_id, enrollment_email=require_account, on_sign_in=start_login),
+        prefix="/webauthn",
+    )
+
+* POST ``/webauthn/register/options`` to get creation options for the authorized account.
+  Send the browser's ``credential.toJSON()`` to ``/webauthn/register``.
+* POST ``{"email": "user@example.org"}`` to ``/webauthn/authenticate/options`` to get request options.
+  Send ``credential.toJSON()`` to ``/webauthn/authenticate``. The sign-in callback receives the account
+  bound to the completed ceremony.
+
+The ``examples/fastapi`` app uses SQLite and a signed session cookie. From a checkout,
+start it with a trusted localhost TLS certificate and a session signing secret::
+
+    python -m pip install ".[fastapi]" -r examples/fastapi/requirements.txt
+    export PYWARP_SESSION_SECRET="$(openssl rand -hex 32)"
+    uvicorn --app-dir examples/fastapi app:create_app --factory --port 8443 \
+        --ssl-certfile cert.pem --ssl-keyfile key.pem
+
+Open ``https://localhost:8443``, enter an email as your account identifier, and select
+**Register**. Follow the prompt on a CTAP2/FIDO2 YubiKey with a PIN or use Apple Touch ID
+to create a credential. Select **Sign in** with the same email and approve the authenticator
+prompt. The demo sends the registered credential ID to the browser so security keys can
+sign in with a non-discoverable credential. Its SQLite database accepts one credential
+per email. Successful sign-in starts a signed session. For deployment, set
+``PYWARP_ORIGIN`` to the public HTTPS origin.
+
 Example: Chalice app
 --------------------
 

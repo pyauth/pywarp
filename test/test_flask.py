@@ -2,8 +2,11 @@ import hashlib
 import json
 import os
 import struct
+import tempfile
 import unittest
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
+from threading import Barrier
 from unittest.mock import patch
 
 import cbor2
@@ -11,10 +14,12 @@ from cryptography.hazmat.primitives import hashes
 from cryptography.hazmat.primitives.asymmetric import ec
 from flask import Flask, session
 from flask.cli import ScriptInfo
+from flask.testing import FlaskClient
 from flask_sqlalchemy import SQLAlchemy
 
 from pywarp import RelyingPartyManager, VerifiedAssertion
 from pywarp.flask import FlaskSQLAlchemyBackend, create_blueprint
+from pywarp.util import b64url_encode
 from test import authentication_json, make_ec_credential, registration_json
 
 
@@ -97,49 +102,90 @@ class TestFlaskBlueprint(unittest.TestCase):
 
 @unittest.skipUnless((Path(__file__).parents[1] / "examples/flask/app.py").is_file(), "Requires the Flask example")
 class TestFlaskSignupExample(unittest.TestCase):
-    def test_public_signup_then_login_from_a_fresh_browser(self) -> None:
-        settings = {"PYWARP_SECRET_KEY": "test-session-key", "PYWARP_DATABASE_URL": "sqlite://"}
+    email = "new@example.org"
+    origin = "https://localhost:5000"
+    rp_hash = hashlib.sha256(b"localhost").digest()
+
+    def setUp(self) -> None:
+        directory = tempfile.TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        settings = {"PYWARP_SECRET_KEY": "test-key", "PYWARP_DATABASE_URL": f"sqlite:///{directory.name}/demo.sqlite"}
         with patch.dict(os.environ, settings, clear=True):
-            app = ScriptInfo(app_import_path="examples.flask.app:create_app").load_app()
-        self.assertEqual(app.test_cli_runner().invoke(args=["init-db"]).exit_code, 0)
-        browser = app.test_client()
-        email = "new@example.org"
-        options = browser.post("/webauthn/register/options", json={"email": email}).get_json()
-        self.assertEqual(options["user"]["name"], email)
-        self.assertEqual(options["authenticatorSelection"]["residentKey"], "required")
+            self.app = ScriptInfo(app_import_path="examples.flask.app:create_app").load_app()
+        self.assertEqual(self.app.test_cli_runner().invoke(args=["init-db"]).exit_code, 0)
+        with self.app.app_context():
+            self.addCleanup(self.app.extensions["sqlalchemy"].engine.dispose)
+
+    def signup_request(
+        self, browser: FlaskClient, *, raw_id: bytes
+    ) -> tuple[dict[str, object], ec.EllipticCurvePrivateKey]:
+        options = browser.post("/webauthn/register/options", json={"email": self.email}).get_json()
+        self.assertEqual(options["user"]["name"], self.email)
+        self.assertEqual(options["authenticatorSelection"]["residentKey"], "preferred")
         self.assertEqual(options["authenticatorSelection"]["userVerification"], "required")
         self.assertNotIn("authenticatorAttachment", options["authenticatorSelection"])
-
-        raw_id = b"demo-passkey"
         key, private_key = make_ec_credential(raw_id)
-        rp_hash = hashlib.sha256(b"localhost").digest()
-        origin = "https://localhost:5000"
         client_data = json.dumps(
-            {"type": "webauthn.create", "origin": origin, "challenge": options["challenge"]}
+            {"type": "webauthn.create", "origin": self.origin, "challenge": options["challenge"]}
         ).encode()
-        auth_data = struct.pack(">32sBI16sH", rp_hash, 0x45, 0, bytes(16), len(raw_id)) + raw_id + bytes(key.public_key)
+        auth_data = (
+            struct.pack(">32sBI16sH", self.rp_hash, 0x45, 0, bytes(16), len(raw_id)) + raw_id + bytes(key.public_key)
+        )
         registration = registration_json(
             raw_id,
             client_data=client_data,
             attestation=cbor2.dumps({"fmt": "none", "authData": auth_data, "attStmt": {}}),
         )
+        return {**registration, "email": self.email}, private_key
+
+    def test_public_signup_then_login_from_a_fresh_browser(self) -> None:
+        browser = self.app.test_client()
+        missing = browser.post("/webauthn/authenticate/options", json={"email": self.email})
+        self.assertEqual(missing.status_code, 404)
+        self.assertIn("no registered security key", missing.get_json()["error"])
+        raw_id = b"demo-security-key"
+        registration, private_key = self.signup_request(browser, raw_id=raw_id)
         switched = browser.post("/webauthn/register", json={**registration, "email": "other@example.org"})
         self.assertEqual(switched.status_code, 400)
-        finish = browser.post("/webauthn/register", json={**registration, "email": email})
+        finish = browser.post("/webauthn/register", json=registration)
         self.assertEqual(finish.get_json(), {"registered": True})
 
-        fresh = app.test_client()
-        duplicate = fresh.post("/webauthn/register/options", json={"email": email})
-        self.assertEqual(duplicate.status_code, 400)
-        self.assertNotIn("excludeCredentials", duplicate.get_json())
-        auth_options = fresh.post("/webauthn/authenticate/options", json={"email": email}).get_json()
-        self.assertNotIn("allowCredentials", auth_options)
+        fresh = self.app.test_client()
+        duplicate = fresh.post("/webauthn/register/options", json={"email": self.email})
+        self.assertEqual(duplicate.status_code, 409)
+        self.assertEqual(duplicate.get_json(), {"error": "This email is already registered. Choose Sign in."})
+        auth_options = fresh.post("/webauthn/authenticate/options", json={"email": self.email}).get_json()
+        self.assertEqual(auth_options["allowCredentials"], [{"type": "public-key", "id": b64url_encode(raw_id)}])
+        self.assertEqual(auth_options["userVerification"], "required")
         client_data = json.dumps(
-            {"type": "webauthn.get", "origin": origin, "challenge": auth_options["challenge"]}
+            {"type": "webauthn.get", "origin": self.origin, "challenge": auth_options["challenge"]}
         ).encode()
-        auth_data = struct.pack(">32sBI", rp_hash, 0x05, 1)
+        auth_data = struct.pack(">32sBI", self.rp_hash, 0x05, 1)
         signature = private_key.sign(auth_data + hashlib.sha256(client_data).digest(), ec.ECDSA(hashes.SHA256()))
         assertion = authentication_json(raw_id, client_data=client_data, auth_data=auth_data, signature=signature)
-        self.assertEqual(fresh.post("/webauthn/authenticate", json=assertion).get_json()["email"], email)
+        self.assertEqual(fresh.post("/webauthn/authenticate", json=assertion).get_json()["email"], self.email)
         with fresh.session_transaction() as saved:
-            self.assertEqual(saved["email"], email)
+            self.assertEqual(saved["email"], self.email)
+
+    def test_only_one_key_can_claim_an_email(self) -> None:
+        attempts = []
+        for raw_id in (b"first", b"second"):
+            browser = self.app.test_client()
+            registration, _ = self.signup_request(browser, raw_id=raw_id)
+            attempts.append((browser, registration))
+        barrier = Barrier(2)
+
+        def finish(attempt: tuple[FlaskClient, dict[str, object]]) -> tuple[int, dict[str, object]]:
+            browser, registration = attempt
+            barrier.wait()
+            response = browser.post("/webauthn/register", json=registration)
+            return response.status_code, response.get_json()
+
+        with ThreadPoolExecutor(max_workers=2) as workers:
+            outcomes = list(workers.map(finish, attempts))
+        self.assertCountEqual(
+            outcomes,
+            [(200, {"registered": True}), (409, {"error": "This email is already registered. Choose Sign in."})],
+        )
+        options = self.app.test_client().post("/webauthn/authenticate/options", json={"email": self.email}).get_json()
+        self.assertEqual(len(options["allowCredentials"]), 1)

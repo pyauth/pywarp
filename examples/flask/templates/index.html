@@ -2,14 +2,14 @@
 <html lang="en">
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Flask passkey demo</title>
+<title>Security key sign-in</title>
 <main>
-  <h1>Flask passkey demo</h1>
+  <h1>Sign in with a security key or Touch ID</h1>
   {% if session.email %}<p>Signed in as {{ session.email }}.</p>{% endif %}
   <form id="passkeys">
     <label>Email <input name="email" type="email" autocomplete="username" required></label>
-    <button value="signup">Sign up</button>
-    <button value="login">Log in</button>
+    <button value="signup">Register</button>
+    <button value="login">Sign in</button>
   </form>
   <p id="status" role="status"></p>
 </main>
@@ -21,8 +21,9 @@
       headers: {"Content-Type": "application/json"},
       body: JSON.stringify(body)
     });
-    if (!response.ok) throw new Error("Request failed (" + response.status + ")");
-    return response.json();
+    const result = await response.json();
+    if (!response.ok) throw new Error(result.error || response.statusText);
+    return result;
   }
   document.querySelector("#passkeys").addEventListener("submit", async event => {
     event.preventDefault();
@@ -35,7 +36,7 @@
         const publicKey = PublicKeyCredential.parseCreationOptionsFromJSON(options);
         const credential = await navigator.credentials.create({publicKey});
         await post("register", {...credential.toJSON(), email});
-        statusLine.textContent = "Passkey registered. You can now log in.";
+        statusLine.textContent = "Registered. You can now sign in.";
       } else {
         const options = await post("authenticate/options", {email});
         const publicKey = PublicKeyCredential.parseRequestOptionsFromJSON(options);

@@ -1,14 +1,21 @@
+import hashlib
 import json
+import os
+import struct
 import unittest
 from pathlib import Path
 from unittest.mock import patch
 
+import cbor2
+from cryptography.hazmat.primitives import hashes
+from cryptography.hazmat.primitives.asymmetric import ec
 from flask import Flask, session
+from flask.cli import ScriptInfo
 from flask_sqlalchemy import SQLAlchemy
 
 from pywarp import RelyingPartyManager, VerifiedAssertion
 from pywarp.flask import FlaskSQLAlchemyBackend, create_blueprint
-from test import authentication_json, registration_json
+from test import authentication_json, make_ec_credential, registration_json
 
 
 class TestFlaskBlueprint(unittest.TestCase):
@@ -86,3 +93,53 @@ class TestFlaskBlueprint(unittest.TestCase):
         with self.client.session_transaction() as saved:
             self.assertEqual(saved["logged_in"], self.account)
         self.assertEqual(self.client.post("/webauthn/authenticate", json=credential).status_code, 400)
+
+
+@unittest.skipUnless((Path(__file__).parents[1] / "examples/flask/app.py").is_file(), "Requires the Flask example")
+class TestFlaskSignupExample(unittest.TestCase):
+    def test_public_signup_then_login_from_a_fresh_browser(self) -> None:
+        settings = {"PYWARP_SECRET_KEY": "test-session-key", "PYWARP_DATABASE_URL": "sqlite://"}
+        with patch.dict(os.environ, settings, clear=True):
+            app = ScriptInfo(app_import_path="examples.flask.app:create_app").load_app()
+        self.assertEqual(app.test_cli_runner().invoke(args=["init-db"]).exit_code, 0)
+        browser = app.test_client()
+        email = "new@example.org"
+        options = browser.post("/webauthn/register/options", json={"email": email}).get_json()
+        self.assertEqual(options["user"]["name"], email)
+        self.assertEqual(options["authenticatorSelection"]["residentKey"], "required")
+        self.assertEqual(options["authenticatorSelection"]["userVerification"], "required")
+        self.assertNotIn("authenticatorAttachment", options["authenticatorSelection"])
+
+        raw_id = b"demo-passkey"
+        key, private_key = make_ec_credential(raw_id)
+        rp_hash = hashlib.sha256(b"localhost").digest()
+        origin = "https://localhost:5000"
+        client_data = json.dumps(
+            {"type": "webauthn.create", "origin": origin, "challenge": options["challenge"]}
+        ).encode()
+        auth_data = struct.pack(">32sBI16sH", rp_hash, 0x45, 0, bytes(16), len(raw_id)) + raw_id + bytes(key.public_key)
+        registration = registration_json(
+            raw_id,
+            client_data=client_data,
+            attestation=cbor2.dumps({"fmt": "none", "authData": auth_data, "attStmt": {}}),
+        )
+        switched = browser.post("/webauthn/register", json={**registration, "email": "other@example.org"})
+        self.assertEqual(switched.status_code, 400)
+        finish = browser.post("/webauthn/register", json={**registration, "email": email})
+        self.assertEqual(finish.get_json(), {"registered": True})
+
+        fresh = app.test_client()
+        duplicate = fresh.post("/webauthn/register/options", json={"email": email})
+        self.assertEqual(duplicate.status_code, 400)
+        self.assertNotIn("excludeCredentials", duplicate.get_json())
+        auth_options = fresh.post("/webauthn/authenticate/options", json={"email": email}).get_json()
+        self.assertNotIn("allowCredentials", auth_options)
+        client_data = json.dumps(
+            {"type": "webauthn.get", "origin": origin, "challenge": auth_options["challenge"]}
+        ).encode()
+        auth_data = struct.pack(">32sBI", rp_hash, 0x05, 1)
+        signature = private_key.sign(auth_data + hashlib.sha256(client_data).digest(), ec.ECDSA(hashes.SHA256()))
+        assertion = authentication_json(raw_id, client_data=client_data, auth_data=auth_data, signature=signature)
+        self.assertEqual(fresh.post("/webauthn/authenticate", json=assertion).get_json()["email"], email)
+        with fresh.session_transaction() as saved:
+            self.assertEqual(saved["email"], email)

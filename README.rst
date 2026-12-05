@@ -201,22 +201,23 @@ send ``{"email": "user@example.org"}`` to ``/webauthn/authenticate/options`` and
 Example Flask app
 -----------------
 
-The single-account example in ``examples/flask`` enrolls a passkey for ``owner@example.org`` using an
-administrator-issued token, then signs the user in with authenticator user verification. It stores credentials
-in SQLite. From a source checkout, initialize the database and start a local HTTPS server::
+The app in ``examples/flask`` lets anyone sign up with an email address and a passkey, then log in using the
+same email. It accepts the first credential for each address and requires a discoverable passkey with user
+verification. The email serves as an account name. The demo stores credentials in SQLite.
+
+From a source checkout, initialize the database and start a local HTTPS server::
 
     python -m pip install ".[flask]"
     export PYWARP_SECRET_KEY="$(python -c 'import secrets; print(secrets.token_hex(32))')"
-    export PYWARP_ENROLLMENT_TOKEN="$(python -c 'import secrets; print(secrets.token_urlsafe(32))')"
     flask --app examples/flask/app.py init-db
     flask --app examples/flask/app.py run --cert=adhoc
 
-Visit ``https://localhost:5000`` with a browser that supports WebAuthn JSON methods, accept the development
-certificate, and enter the enrollment token to register a passkey. Enter ``owner@example.org`` to sign in. Keep the
-token private because its holder can add a passkey to this account.
+Visit ``https://localhost:5000`` with a browser that supports WebAuthn JSON methods and accept the development
+certificate. Enter your email and select **Sign up**. Follow the browser prompt to create a passkey on a FIDO2
+YubiKey with a PIN or a Mac with Touch ID. Then select **Log in** with the same email and passkey.
 
-For deployment on Unix, install ``gunicorn``, set ``PYWARP_ORIGIN`` to the public HTTPS origin, and use a persistent
-secret key and enrollment token shared by the workers. Set ``PYWARP_ACCOUNT_EMAIL`` to the enrolling account.
+For deployment on Unix, install ``gunicorn``, set ``PYWARP_ORIGIN`` to the public HTTPS origin, and configure
+``PYWARP_SECRET_KEY`` with a persistent session-signing secret shared by the workers.
 For an external database, configure ``PYWARP_DATABASE_URL``, install its driver, then run the same ``init-db`` command.
 Serve the app behind an HTTPS reverse proxy with ``gunicorn --chdir examples/flask 'app:create_app()'``.
 

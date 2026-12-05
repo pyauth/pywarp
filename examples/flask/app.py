@@ -1,8 +1,7 @@
 import os
-from hmac import compare_digest
 from urllib.parse import urlsplit
 
-from flask import Flask, render_template, request, session
+from flask import Flask, abort, render_template, request, session
 from flask_sqlalchemy import SQLAlchemy
 
 from pywarp import RelyingPartyManager, VerifiedAssertion
@@ -18,10 +17,8 @@ def create_app() -> Flask:
         SESSION_COOKIE_SAMESITE="Lax",
     )
     origin = os.environ.get("PYWARP_ORIGIN", "https://localhost:5000")
-    account = os.environ.get("PYWARP_ACCOUNT_EMAIL", "owner@example.org")
-    enrollment_token = os.environ["PYWARP_ENROLLMENT_TOKEN"].encode()
-    if not app.secret_key or not account or not enrollment_token:
-        raise ValueError("Configure a secret key, account email and enrollment token")
+    if not app.secret_key:
+        raise ValueError("Configure PYWARP_SECRET_KEY to sign browser sessions")
     db = SQLAlchemy(app)
     with app.app_context():
         backend = FlaskSQLAlchemyBackend(db)
@@ -31,17 +28,22 @@ def create_app() -> Flask:
             expected_origins=[origin],
             credential_storage_backend=backend,
             require_user_verification=True,
+            require_resident_key=True,
+            new_accounts_only=True,
         )
 
-    def enrollment_email() -> str | None:
-        token = request.headers.get("X-Enrollment-Token", "").encode()
-        return account if compare_digest(token, enrollment_token) else None
+    def signup_email() -> str:
+        body = request.get_json()
+        email = body.get("email") if isinstance(body, dict) else None
+        if not isinstance(email, str) or not 1 <= len(email) <= 320:
+            abort(400, description="Enter an email address")
+        return email
 
     def login(assertion: VerifiedAssertion) -> None:
         session.clear()
         session["email"] = assertion["email"]
 
-    app.register_blueprint(create_blueprint(rp, enrollment_email=enrollment_email, on_verified=login))
+    app.register_blueprint(create_blueprint(rp, enrollment_email=signup_email, on_verified=login))
 
     @app.cli.command("init-db")
     def init_db() -> None:

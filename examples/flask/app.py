@@ -28,6 +28,7 @@ def create_app() -> Flask:
             rp_id=os.environ.get("PYWARP_RP_ID", urlsplit(origin).hostname or ""),
             expected_origins=[origin],
             credential_storage_backend=backend,
+            require_user_verification=True,
         )
 
     def body() -> dict[str, object]:
@@ -57,7 +58,7 @@ def create_app() -> Flask:
         email = submitted_email(body())
         if backend.get_credential_ids_for_user(email):
             return already_registered()
-        options = rp.get_registration_options(email, session_id=browser_session(), require_user_verification=True)
+        options = rp.get_registration_options(email, session_id=browser_session())
         if options["excludeCredentials"]:
             return already_registered()
         return jsonify(options)
@@ -67,9 +68,7 @@ def create_app() -> Flask:
         credential = body()
         email = submitted_email(credential)
         try:
-            return jsonify(
-                rp.register(credential, email=email, session_id=browser_session(), require_user_verification=True)
-            )
+            return jsonify(rp.register(credential, email=email, session_id=browser_session()))
         except CredentialError:
             if backend.get_credential_ids_for_user(email):
                 return already_registered()
@@ -81,15 +80,11 @@ def create_app() -> Flask:
         ids = backend.get_credential_ids_for_user(email)
         if not ids:
             return jsonify(error="This email has no registered security key. Choose Register."), 404
-        return jsonify(
-            rp.get_authentication_options(
-                email, session_id=browser_session(), credential_ids=ids, require_user_verification=True
-            )
-        )
+        return jsonify(rp.get_authentication_options(email, session_id=browser_session(), credential_ids=ids))
 
     @app.post("/webauthn/authenticate")
     def login() -> Response:
-        assertion = rp.verify(body(), session_id=browser_session(), require_user_verification=True)
+        assertion = rp.verify(body(), session_id=browser_session())
         session.clear()
         session["email"] = assertion["email"]
         return jsonify(assertion)

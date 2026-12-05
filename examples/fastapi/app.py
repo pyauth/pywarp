@@ -17,8 +17,8 @@ from pywarp.sqlalchemy import SQLAlchemyBackend
 
 
 def create_app() -> FastAPI:
-    origin = os.environ["PYWARP_ORIGIN"]
-    email = os.environ["PYWARP_EMAIL"]
+    origin = os.environ.get("PYWARP_ORIGIN", "https://localhost:8443")
+    email = os.environ.get("PYWARP_EMAIL", "user@example.org")
     enrollment_token = os.environ["PYWARP_ENROLLMENT_TOKEN"].encode()
     session_secret = os.environ["PYWARP_SESSION_SECRET"]
     if not enrollment_token or not session_secret or not email:
@@ -29,7 +29,11 @@ def create_app() -> FastAPI:
     engine = create_engine(os.environ.get("DATABASE_URL", "sqlite:///pywarp-fastapi.db"))
     backend = SQLAlchemyBackend(engine)
     rp = RelyingPartyManager(
-        "Passkey example", rp_id=rp_id, expected_origins=[origin], credential_storage_backend=backend
+        "Passkey example",
+        rp_id=rp_id,
+        expected_origins=[origin],
+        credential_storage_backend=backend,
+        require_user_verification=True,
     )
     backend.metadata.create_all(engine)
     app = FastAPI()
@@ -54,7 +58,7 @@ def create_app() -> FastAPI:
 
     def sign_in(assertion: VerifiedAssertion, *, request: Request, response: Response) -> None:
         request.session.clear()
-        request.session.update(session_id=secrets.token_urlsafe(32), email=assertion["email"])
+        request.session["email"] = assertion["email"]
 
     app.include_router(
         WebAuthnRouter(rp, session_id=session_id, enrollment_email=enrollment_email, on_sign_in=sign_in),
@@ -64,12 +68,5 @@ def create_app() -> FastAPI:
     @app.get("/")
     def index() -> FileResponse:
         return FileResponse(Path(__file__).with_name("index.html"))
-
-    @app.get("/me")
-    def me(request: Request) -> dict[str, str]:
-        account = request.session.get("email")
-        if not isinstance(account, str):
-            raise HTTPException(status_code=401, detail="Sign in with your passkey")
-        return {"email": account}
 
     return app

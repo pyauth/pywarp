@@ -134,25 +134,20 @@ assertion to the application's synchronous session callback.
   Send ``credential.toJSON()`` to ``/webauthn/authenticate``. The sign-in callback receives the account
   bound to the completed ceremony.
 
-The ``examples/fastapi`` app includes the browser page, a signed session cookie, and
-a persistent SQLite credential store. From a checkout, install the example and configure a
-single enrollment account. Set the enrollment token and session secret to separate random values.
-Provide a trusted TLS certificate and key for the host in ``PYWARP_ORIGIN``.
-
-.. code-block:: sh
+The ``examples/fastapi`` app uses SQLite and a signed session cookie. From a checkout,
+start it with a trusted localhost TLS certificate and two independent secrets::
 
     python -m pip install ".[fastapi]" -r examples/fastapi/requirements.txt
-    export PYWARP_ORIGIN=https://localhost:8443
-    export PYWARP_EMAIL=user@example.org
     export PYWARP_ENROLLMENT_TOKEN="$(openssl rand -hex 32)"
     export PYWARP_SESSION_SECRET="$(openssl rand -hex 32)"
     uvicorn --app-dir examples/fastapi app:create_app --factory --port 8443 \
         --ssl-certfile cert.pem --ssl-keyfile key.pem
 
-Open ``PYWARP_ORIGIN`` and enter the configured enrollment token to register a passkey.
-Use the account email to sign in. For PostgreSQL, set ``DATABASE_URL`` to its SQLAlchemy
-connection URL and install the corresponding driver. When terminating TLS at a reverse proxy, configure
-the public HTTPS origin and run Uvicorn behind the proxy.
+Open ``https://localhost:8443`` and enter the enrollment token to register a passkey for
+``user@example.org``. Sign in with that email and approve the authenticator prompt.
+The server requires user verification and establishes a login session from the verified assertion.
+For deployment, set ``PYWARP_ORIGIN`` to the public HTTPS origin and ``PYWARP_EMAIL`` to the
+authorized enrollment account.
 
 Example: Chalice app
 --------------------

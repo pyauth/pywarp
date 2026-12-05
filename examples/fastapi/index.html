@@ -3,13 +3,6 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Passkey example</title>
-<style>
-  body { max-width: 34rem; margin: 4rem auto; padding: 0 1rem; font: 1rem/1.5 Inter, system-ui, sans-serif; }
-  form { margin-bottom: 2rem; }
-  label { display: block; }
-  input, button { font: inherit; }
-  output { display: block; }
-</style>
 <main>
   <h1>Passkey example</h1>
   <form id="enroll">
@@ -53,10 +46,8 @@
       const options = await post("authenticate/options", {email: document.querySelector("#email").value});
       const publicKey = PublicKeyCredential.parseRequestOptionsFromJSON(options);
       const credential = await navigator.credentials.get({publicKey});
-      await post("authenticate", credential.toJSON());
-      const response = await fetch("/me");
-      if (!response.ok) throw new Error("Could not read the signed-in session");
-      status.textContent = "Signed in as " + (await response.json()).email;
+      const account = await post("authenticate", credential.toJSON());
+      status.textContent = "Signed in as " + account.email;
     } catch (error) { status.textContent = error.message; }
   };
 </script>

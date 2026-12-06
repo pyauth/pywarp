@@ -1,3 +1,10 @@
+Changes for v1.0.2 (2026-12-06)
+===============================
+
+-  Add a Flask example with optional security-key MFA (#89)
+
+-  Documentation and release infrastructure improvements
+
 Changes for v1.0.1 (2026-12-05)
 ===============================
 

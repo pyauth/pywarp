@@ -19,11 +19,7 @@ U2F also sequesters the client secret in a dedicated single-purpose device, whic
 client-side attacks. And by automating scoping of credentials to relying party IDs (application origin/domain names),
 WebAuthn/U2F adds protection against phishing attacks.
 
-PyWARP implements the *Relying Party* component of WebAuthn. A Relying Party is a server-side application that instructs
-the browser (user agent) to use WebAuthn APIs to authenticate its users.
-
-**PyWARP** lets a Python web application register credentials and sign in users with
-`WebAuthn <https://www.w3.org/TR/webauthn-3/>`_. The application is the *relying party* (RP).
+**PyWARP** lets a Python web application register credentials and sign in users with WebAuthn. The application is the *relying party* (RP).
 It sends a challenge to the browser and verifies the response. PyWARP aims to make these
 operations straightforward to use through sensible defaults and trusted dependencies.
 
@@ -51,7 +47,7 @@ with an email address and a security key or a device with Touch ID.
 
 In addition to reading the `WebAuthn standard <https://www.w3.org/TR/webauthn-3/>`_, we recommend that implementers read
 the `OWASP Authentication Cheat Sheet <https://www.owasp.org/index.php/Authentication_Cheat_Sheet>`_ and
-`NIST SP 800-63-3: Digital Authentication Guideline <https://pages.nist.gov/800-63-3/>`_ for a high level overview of
+`NIST SP 800-63-3: Digital Identity Guidelines <https://pages.nist.gov/800-63-4/>`_ for a high level overview of
 authentication best practices.
 
 Installation

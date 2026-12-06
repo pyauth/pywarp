@@ -42,6 +42,8 @@ The `Django <https://github.com/pyauth/pywarp/tree/main/examples/django>`__,
 `FastAPI <https://github.com/pyauth/pywarp/tree/main/examples/fastapi>`__, and
 `Flask <https://github.com/pyauth/pywarp/tree/main/examples/flask>`__ demos show how to register and sign in
 with an email address and a security key or a device with Touch ID.
+All three demos ask the browser to create a passkey when possible. At sign-in they send the
+browser the credential ID registered for that email, so a non-discoverable credential works too.
 
 In addition to reading the `WebAuthn standard <https://www.w3.org/TR/webauthn-3/>`_, we recommend that implementers read
 the `OWASP Authentication Cheat Sheet <https://www.owasp.org/index.php/Authentication_Cheat_Sheet>`_ and
@@ -320,6 +322,23 @@ For deployment on Unix, install ``gunicorn``, set ``PYWARP_ORIGIN`` to the publi
 ``PYWARP_SECRET_KEY`` with a persistent session-signing secret shared by the workers.
 For an external database, configure ``PYWARP_DATABASE_URL``, install its driver, then run the same ``init-db`` command.
 Serve the app behind an HTTPS reverse proxy with ``gunicorn --chdir examples/flask 'app:create_app()'``.
+
+Flask example with optional two-factor sign-in
+----------------------------------------------
+
+In ``examples/flask_mfa``, register with a username and password. On the signed-in page, select
+**Add security key** to enable two-factor sign-in. You can enroll a backup key there too.
+At your next sign-in, enter your password and use any enrolled key. Once the password is verified,
+the RP sends the browser your enrolled credential IDs in ``allowCredentials``.
+The page lists each key by its credential ID. Removing the last key restores password-only sign-in.
+
+Use the Flask dependencies and session secret above. The MFA example uses its own SQLite database::
+
+    flask --app examples/flask_mfa/app.py init-db
+    flask --app examples/flask_mfa/app.py run --cert=adhoc
+
+Open ``https://localhost:5000``. To deploy behind HTTPS, set ``PYWARP_ORIGIN`` to the public origin
+and run ``gunicorn --chdir examples/flask_mfa 'app:create_app()'``.
 
 Django
 ------

@@ -1,12 +1,13 @@
 <!doctype html>
 <html lang="en">
-<head><meta charset="utf-8"><title>Security key or Touch ID</title></head>
+<head><meta charset="utf-8"><title>Passkey or security key sign-in</title></head>
 <body><main>
-  <h1>Security key or Touch ID</h1>
+  <h1>Sign in with a passkey or security key</h1>
   {% if user.is_authenticated %}
     <p>Signed in as {{ user.username }}</p>
     <form method="post" action="{% url 'logout' %}">{% csrf_token %}<button>Sign out</button></form>
   {% else %}
+    <p>Use Touch ID on your Mac or a FIDO2 security key such as a YubiKey.</p>
     <form id="passkeys">{% csrf_token %}
       <label>Email <input type="email" name="email" autocomplete="username" maxlength="150" required></label>
       <button value="register">Register</button>

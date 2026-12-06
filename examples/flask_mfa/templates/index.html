@@ -1,0 +1,70 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Flask MFA example</title>
+<main>
+  <form id="account">
+    {% if not session.username %}
+      <h1>Sign in or register</h1>
+      <label>Username <input name="username" autocomplete="username" maxlength="64" required></label>
+      <label>Password <input name="password" type="password" autocomplete="current-password" required></label>
+      <button value="login">Sign in</button>
+      <button value="register">Register</button>
+    {% elif needs_key %}
+      <h1>Verify your security key</h1>
+      <button value="verify">Verify security key</button>
+    {% else %}
+      <h1>Signed in as {{ session.username }}</h1>
+      <h2>Security keys</h2>
+      {% if keys %}
+        <ul>
+          {% for key in keys %}
+            <li><code>{{ key }}</code> <button value="remove" data-id="{{ key }}">Remove</button></li>
+          {% endfor %}
+        </ul>
+        <p>Removing the last key turns off two-factor sign-in.</p>
+      {% else %}
+        <p>Add a key to require it alongside your password at sign-in.</p>
+      {% endif %}
+      <button value="enroll">Add security key</button>
+    {% endif %}
+    {% if session.username %}<button value="logout">Sign out</button>{% endif %}
+  </form>
+  <p id="status" role="status"></p>
+</main>
+<script>
+  async function post(path, body = {}) {
+    const response = await fetch(path, {
+      method: "POST", headers: {"Content-Type": "application/json"}, body: JSON.stringify(body)
+    });
+    const result = await response.json();
+    if (!response.ok) throw new Error(result.error);
+    return result;
+  }
+  document.querySelector("#account").addEventListener("submit", async event => {
+    event.preventDefault();
+    const button = event.submitter;
+    try {
+      if (button.value === "enroll") {
+        const options = await post("/webauthn/register/options");
+        const publicKey = PublicKeyCredential.parseCreationOptionsFromJSON(options);
+        const key = await navigator.credentials.create({publicKey});
+        await post("/webauthn/register", key.toJSON());
+      } else if (button.value === "verify") {
+        const options = await post("/webauthn/authenticate/options");
+        const publicKey = PublicKeyCredential.parseRequestOptionsFromJSON(options);
+        const key = await navigator.credentials.get({publicKey});
+        await post("/webauthn/authenticate", key.toJSON());
+      } else if (button.value === "remove") {
+        await post("/webauthn/remove", {id: button.dataset.id});
+      } else {
+        await post("/" + button.value, Object.fromEntries(new FormData(event.target)));
+      }
+      location.reload();
+    } catch (error) {
+      document.querySelector("#status").textContent = error.message;
+    }
+  });
+</script>
+</html>

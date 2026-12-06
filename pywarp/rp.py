@@ -190,9 +190,11 @@ def _ascii_hostname(hostname: str) -> str:
 class RelyingPartyManager:
     """Start and finish WebAuthn registration and authentication ceremonies.
 
-    Each start method generates a fresh random challenge, saves it for this
-    session, and returns options to send to the browser. The matching finish method
-    checks the response against that challenge and returns a ``CredentialIdentity``.
+    Each start method generates a fresh random challenge and returns options to send
+    to the browser. Pass the same application-issued ``session_id`` to start and finish.
+    It can identify the browser's application session or one pending action in it.
+    The finish method verifies the response against the challenge saved for that
+    ``session_id`` and returns a ``CredentialIdentity``.
 
     Your website is the relying party (RP). Configure ``rp_id`` with the domain
     you want the credentials to work on. For example, a page at

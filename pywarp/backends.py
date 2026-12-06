@@ -29,7 +29,7 @@ class Challenge:
         cls, value: bytes, *, session_id: str, purpose: Literal["registration", "authentication"]
     ) -> "Challenge":
         if not isinstance(session_id, str) or not session_id:
-            raise ChallengeError("A server-side session ID is required")
+            raise ChallengeError("session_id must be a nonempty string issued by the application")
         return cls(value, session_binding=hashlib.sha256(session_id.encode()).digest(), purpose=purpose)
 
 

@@ -27,8 +27,13 @@ the browser (user agent) to use WebAuthn APIs to authenticate its users.
 It sends a challenge to the browser and verifies the response. PyWARP aims to make these
 operations straightforward to use through sensible defaults and trusted dependencies.
 
-At registration, the user's *authenticator* creates a credential with a public and a private key.
-The application stores the credential ID and public key. At sign-in, the authenticator uses the
+WebAuthn calls one registration or authentication a `ceremony <https://www.w3.org/TR/webauthn-3/#ceremony>`_.
+It includes what the user does, such as touching a security key, and the messages exchanged
+by the browser, authenticator and relying party. An *application session* lets the site recognize
+requests from the same browser. It can begin before sign-in and span several ceremonies.
+
+In a registration ceremony, the user's *authenticator* creates a credential with a public and a private key.
+The application stores the credential ID and public key. In an authentication ceremony, the authenticator uses the
 private key to sign data that includes the application's fresh challenge. The browser sends this
 signed response, called an *authentication assertion*, to the application. PyWARP checks the
 signature with the stored public key. The private key stays under the authenticator's control.
@@ -97,10 +102,14 @@ port, include its full origin in ``expected_origins``.
             session["webauthn_session_id"] = token_urlsafe(32)
         return session["webauthn_session_id"]
 
-Each start or finish handler runs on a separate request. Pass the session identified by
-your framework's session cookie. The helper reuses one ID for that browser session. Each start
-call generates a fresh challenge bound to the session. PyWARP rejects expired or reused
-challenges. On ``VerificationError``, fail the request before changing login state.
+The start and finish handlers run on separate HTTP requests. Pass your framework's session
+to the helper on both requests. It reuses one ``session_id`` for the application session.
+PyWARP generates a fresh challenge for each ceremony and checks that the response belongs
+to the same session. It rejects expired or reused challenges. On ``VerificationError``, fail
+the request before changing login state.
+
+WebAuthn also defines an `authenticator session <https://www.w3.org/TR/webauthn-3/#authenticator-session>`_.
+That is the connection between the browser and the authenticator. Your application manages its own session.
 
 The start handler returns a JSON-ready dictionary. Its Python type is
 ``pywarp.RegistrationOptions`` or ``pywarp.AuthenticationOptions``. In the browser, pass those options to
@@ -206,9 +215,9 @@ Use a credential for multifactor or step-up authentication
 In multifactor authentication (MFA), the user proves control of two or more distinct factors.
 For example, after checking a password, ask the user to sign with an enrolled credential.
 Step-up authentication asks an already signed-in user for additional proof before a sensitive
-action, such as changing account recovery settings. In both flows, use the account whose
-password passed or whose session authorized the action. Send that account's credential IDs
-to the browser so the authenticator can also find a non-discoverable credential.
+action, such as changing account recovery settings. For a pending login, use the account whose
+password you checked. For a sensitive action, use the account in the signed-in session. Send that
+account's credential IDs to the browser so the authenticator can also find a non-discoverable credential.
 
 .. code-block:: python
 
@@ -234,7 +243,8 @@ to the browser so the authenticator can also find a non-discoverable credential.
         return identity
 
 Supply an application callback that completes the pending login or action for the verified account.
-Each attempt has its own binding, so only an assertion for that attempt can authorize the action.
+Here the application generates a new ``session_id`` for each pending action and saves it in the
+application session. Passing it to both calls ties the verified response to that particular action.
 This endpoint requires the authenticator to verify its user, for example with a PIN or fingerprint.
 A password-plus-key flow that only requires the user to touch the key for the second factor
 can omit ``require_user_verification`` on both calls.
@@ -384,7 +394,7 @@ Open ``https://localhost:8443``, enter an email as your account identifier, and 
 or a Mac with Touch ID. Select **Sign in** with the same email and approve the authenticator
 prompt. The demo sends the registered credential ID to the browser so security keys can
 sign in with a non-discoverable credential. Its SQLite database accepts one credential
-per email. Successful sign-in starts a signed session. For deployment, set
+per email. After sign-in, the demo records the verified email in its signed session cookie. For deployment, set
 ``PYWARP_ORIGIN`` to the public HTTPS origin.
 
 Flask integration

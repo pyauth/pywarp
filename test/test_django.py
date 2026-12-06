@@ -14,6 +14,7 @@ if not settings.configured:
     os.environ["DJANGO_SETTINGS_MODULE"] = "django_settings"
 django.setup()
 
+from django.contrib.auth import SESSION_KEY  # noqa: E402
 from django.contrib.auth.models import User  # noqa: E402
 from django.contrib.sessions.backends.db import SessionStore  # noqa: E402
 from django.core.management import call_command  # noqa: E402
@@ -70,7 +71,7 @@ class DjangoIntegrationTests(TestCase):
         self.backend = MemoryBackend()
         rp.storage_backend = self.backend
 
-    def test_browser_registration_and_login(self) -> None:
+    def test_browser_registration_and_assertion_preserve_django_login(self) -> None:
         register = "/webauthn/register"
         authenticate = "/webauthn/authenticate"
         public = Client()
@@ -96,15 +97,12 @@ class DjangoIntegrationTests(TestCase):
         self.assertEqual(self.client.post(register, response, content_type="application/json").json(), identity)
         self.assertEqual(self.client.post(register, response, content_type="application/json").status_code, 400)
         self.client.logout()
-        options = self.client.post(authenticate + "/options", {"email": self.email}, content_type="application/json")
-        self.assertNotIn("allowCredentials", options.json())
-        self.assertEqual(options.json()["userVerification"], "required")
-        client_data = json.dumps(
-            {"type": "webauthn.get", "origin": "https://example.org", "challenge": options.json()["challenge"]}
-        ).encode()
 
-        def signed_assertion(flags: int) -> dict[str, object]:
-            auth_data = struct.pack(">32sBI", rp_hash, flags, 1)
+        def signed_assertion(challenge: str, *, flags: int, counter: int) -> dict[str, object]:
+            client_data = json.dumps(
+                {"type": "webauthn.get", "origin": "https://example.org", "challenge": challenge}
+            ).encode()
+            auth_data = struct.pack(">32sBI", rp_hash, flags, counter)
             return authentication_json(
                 key_id,
                 client_data=client_data,
@@ -113,16 +111,24 @@ class DjangoIntegrationTests(TestCase):
                 user_handle=self.backend.get_or_create_user_handle(self.email),
             )
 
-        self.assertEqual(
-            self.client.post(authenticate, signed_assertion(0x01), content_type="application/json").status_code, 400
-        )
-        assertion = signed_assertion(0x05)
-        self.assertEqual(public.post(authenticate, assertion, content_type="application/json").status_code, 400)
-        verified = self.client.post(authenticate, assertion, content_type="application/json")
-        self.assertEqual(verified.json(), identity)
-        self.assertEqual(self.client.session["_auth_user_id"], str(user.pk))
-        self.assertEqual(self.client.post(authenticate, assertion, content_type="application/json").status_code, 400)
-        self.assertEqual(self.backend.sign_counts[self.email, key_id], 1)
+        other = User.objects.create(username="other", email="other@example.org")
+        signed_in = Client()
+        signed_in.force_login(other)
+        for counter, (client, session_user) in enumerate(((self.client, None), (signed_in, str(other.pk))), start=1):
+            with self.subTest(session_user=session_user):
+                options = client.post(authenticate + "/options", {"email": self.email}, content_type="application/json")
+                self.assertNotIn("allowCredentials", options.json())
+                self.assertEqual(options.json()["userVerification"], "required")
+                challenge = options.json()["challenge"]
+                rejected = signed_assertion(challenge, flags=0x01, counter=counter)
+                self.assertEqual(client.post(authenticate, rejected, content_type="application/json").status_code, 400)
+                self.assertEqual(client.session.get(SESSION_KEY), session_user)
+                assertion = signed_assertion(challenge, flags=0x05, counter=counter)
+                self.assertEqual(public.post(authenticate, assertion, content_type="application/json").status_code, 400)
+                self.assertEqual(client.post(authenticate, assertion, content_type="application/json").json(), identity)
+                self.assertEqual(client.session.get(SESSION_KEY), session_user)
+                self.assertEqual(client.post(authenticate, assertion, content_type="application/json").status_code, 400)
+                self.assertEqual(self.backend.sign_counts[self.email, key_id], counter)
 
     def test_registration_uses_the_signed_in_account_without_querying_users(self) -> None:
         owner = User.objects.create(username="owner", email=self.email)
@@ -155,38 +161,15 @@ class DjangoIntegrationTests(TestCase):
         for route in (reverse("pywarp-start-registration"), reverse("pywarp-finish-registration")):
             self.assertEqual(self.client.post(route, payload, content_type="application/json").status_code, 403)
 
-    def test_sign_in_queries_the_user_only_after_verification(self) -> None:
-        owner = User.objects.create(username="owner", email=self.email)
+    def test_assertion_verification_does_not_query_django_users(self) -> None:
         route = reverse("pywarp-finish-authentication")
         request = csrf_request(route, data={})
         view = resolve(route).func
         with self.assertNumQueries(0):
             self.assertEqual(view(request).status_code, 400)
-        with (
-            patch.object(rp, "finish_authentication", return_value=verified_identity(self.email)),
-            patch("pywarp.django.login", autospec=True) as login,
-            self.assertNumQueries(1),
-        ):
-            self.assertEqual(view(request).status_code, 200)
-        login.assert_called_once_with(request, owner)
-
-    def test_sign_in_requires_a_single_active_owner_of_the_verified_email(self) -> None:
-        route = reverse("pywarp-finish-authentication")
-        for case, active_flags in (
-            ("missing", ()),
-            ("inactive", (False,)),
-            ("ambiguous", (True, True)),
-            ("mixed", (True, False)),
-        ):
-            with self.subTest(case=case):
-                email = f"{case}@example.org"
-                for number, active in enumerate(active_flags):
-                    User.objects.create(username=f"{case}-{number}", email=email, is_active=active)
-                with patch.object(rp, "finish_authentication", return_value=verified_identity(email)) as verify:
-                    denied = self.client.post(route, {}, content_type="application/json")
-                verify.assert_called_once()
-                self.assertEqual(denied.status_code, 403)
-                self.assertNotIn("_auth_user_id", self.client.session)
+        identity = verified_identity(self.email)
+        with patch.object(rp, "finish_authentication", return_value=identity), self.assertNumQueries(0):
+            self.assertEqual(json.loads(view(request).content), identity)
 
     def test_routes_require_post(self) -> None:
         for name, route in (

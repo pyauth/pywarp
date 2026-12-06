@@ -2,9 +2,10 @@
 <html lang="en">
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Security key sign-in</title>
+<title>Passkey or security key sign-in</title>
 <main>
-  <h1>Sign in with a security key or Touch ID</h1>
+  <h1>Sign in with a passkey or security key</h1>
+  <p>Use Touch ID on your Mac or a FIDO2 security key such as a YubiKey.</p>
   {% if session.email %}<p>Signed in as {{ session.email }}.</p>{% endif %}
   <form id="passkeys">
     <label>Email <input name="email" type="email" autocomplete="username" required></label>

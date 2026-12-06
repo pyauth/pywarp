@@ -3,19 +3,15 @@
 from collections.abc import Callable
 from secrets import token_urlsafe
 
-from flask import Blueprint, abort, current_app, jsonify, request, session
-from werkzeug.exceptions import HTTPException
-from werkzeug.wrappers import Response
+from flask import Blueprint, abort, request, session
 
 from .exceptions import VerificationError
-from .rp import CredentialIdentity, RelyingPartyManager
+from .rp import AuthenticationOptions, CredentialIdentity, RegistrationOptions, RelyingPartyManager
 
 
 def _session_id() -> str:
-    binding = session.get("_pywarp_session")
-    if not isinstance(binding, str) or not binding:
-        binding = token_urlsafe(32)
-        session["_pywarp_session"] = binding
+    # Flask's signed session carries this server-issued value across the two requests.
+    binding: str = session.setdefault("_pywarp_session", token_urlsafe(32))
     return binding
 
 
@@ -33,7 +29,6 @@ def create_blueprint(
     *,
     enrollment_email: Callable[[], str | None],
     on_sign_in: Callable[[CredentialIdentity], None],
-    session_id: Callable[[], str] = _session_id,
 ) -> Blueprint:
     """Build a blueprint for browser WebAuthn ceremonies under ``/webauthn``.
 
@@ -43,11 +38,9 @@ def create_blueprint(
     After successful authentication, ``on_sign_in(identity)`` receives the verified ``CredentialIdentity``
     so the application can establish its login session.
 
-    By default, a random value in the Flask session binds ceremonies to a browser.
-    Configure Flask's secret key, or provide a callback returning a trusted, stable
-    session identifier. Register the blueprint with ``url_prefix`` to change its mount.
-    Verification and HTTP errors raised while handling a route return an ``error``
-    message in JSON. Flask handles routing errors such as an unmatched URL or method.
+    Configure Flask's secret key. A random value in the Flask session binds each
+    challenge to the browser. WebAuthn verification failures return a JSON error
+    with HTTP 400. Flask handles HTTP exceptions raised by the views or callbacks.
     """
     blueprint = Blueprint("pywarp", __name__, url_prefix="/webauthn")
 
@@ -58,38 +51,31 @@ def create_blueprint(
         return email
 
     @blueprint.errorhandler(VerificationError)
-    def rejected(error: VerificationError) -> tuple[Response, int]:
-        return jsonify(error="WebAuthn verification failed"), 400
-
-    @blueprint.errorhandler(HTTPException)
-    def http_error(error: HTTPException) -> Response:
-        response = error.get_response(request.environ)
-        response.set_data(current_app.json.dumps({"error": error.description}))
-        response.mimetype = "application/json"
-        return response
+    def rejected(error: VerificationError) -> tuple[dict[str, str], int]:
+        return {"error": "WebAuthn verification failed"}, 400
 
     @blueprint.post("/register/options")
-    def start_registration() -> Response:
+    def start_registration() -> RegistrationOptions:
         email = authorized_email()
         _json_object()
-        return jsonify(rp.start_registration(email, session_id=session_id()))
+        return rp.start_registration(email, session_id=_session_id())
 
     @blueprint.post("/register")
-    def finish_registration() -> Response:
+    def finish_registration() -> CredentialIdentity:
         email = authorized_email()
-        return jsonify(rp.finish_registration(_json_object(), expected_email=email, session_id=session_id()))
+        return rp.finish_registration(_json_object(), expected_email=email, session_id=_session_id())
 
     @blueprint.post("/authenticate/options")
-    def start_authentication() -> Response:
+    def start_authentication() -> AuthenticationOptions:
         email = _json_object().get("email")
         if not isinstance(email, str) or not 1 <= len(email) <= 320:
             abort(400, description="Expected an email string of 1 to 320 characters")
-        return jsonify(rp.start_authentication(email, session_id=session_id()))
+        return rp.start_authentication(email, session_id=_session_id())
 
     @blueprint.post("/authenticate")
-    def finish_authentication() -> Response:
-        identity = rp.finish_authentication(_json_object(), session_id=session_id())
+    def finish_authentication() -> CredentialIdentity:
+        identity = rp.finish_authentication(_json_object(), session_id=_session_id())
         on_sign_in(identity)
-        return jsonify(identity)
+        return identity
 
     return blueprint

@@ -2,6 +2,7 @@
 
 import os
 import secrets
+from collections.abc import Mapping
 from pathlib import Path
 from typing import Annotated
 from urllib.parse import urlsplit
@@ -11,9 +12,8 @@ from fastapi.responses import FileResponse, JSONResponse
 from sqlalchemy import create_engine
 from starlette.middleware.sessions import SessionMiddleware
 
-from pywarp import AuthenticationOptions, CredentialIdentity, RegistrationOptions, RelyingPartyManager
+from pywarp import CredentialIdentity, RelyingPartyManager
 from pywarp.exceptions import CredentialError, VerificationError
-from pywarp.fastapi import AuthenticationCredential, CredentialIdentityResponse, RegistrationCredential
 from pywarp.sqlalchemy import SQLAlchemyBackend
 
 Email = Annotated[str, Body(embed=True, min_length=1, max_length=320)]
@@ -51,10 +51,8 @@ def create_app() -> FastAPI:
     )
 
     def session_id(request: Request) -> str:
-        value = request.session.get("session_id")
-        if not isinstance(value, str):
-            value = request.session["session_id"] = secrets.token_urlsafe(32)
-        return value
+        binding: str = request.session.setdefault("session_id", secrets.token_urlsafe(32))
+        return binding
 
     def already_registered() -> HTTPException:
         return HTTPException(status_code=409, detail="This email is already registered. Select Sign in.")
@@ -63,36 +61,34 @@ def create_app() -> FastAPI:
     async def ceremony_failed(request: Request, exc: VerificationError) -> JSONResponse:
         return JSONResponse(status_code=400, content={"detail": "WebAuthn ceremony failed"})
 
-    @app.post("/webauthn/register/options", response_model=None, responses={200: {"model": RegistrationOptions}})
-    def start_registration(email: Email, *, request: Request) -> RegistrationOptions:
+    @app.post("/webauthn/register/options")
+    def start_registration(email: Email, *, request: Request) -> Mapping[str, object]:
+        # Reject existing accounts before issuing a challenge. The unique index handles concurrent signups.
         if backend.get_credential_ids_for_user(email):
             raise already_registered()
-        options = rp.start_registration(email, session_id=session_id(request))
-        if options["excludeCredentials"]:
-            raise already_registered()
-        return options
+        return rp.start_registration(email, session_id=session_id(request))
 
-    @app.post("/webauthn/register", response_model=CredentialIdentityResponse)
-    def finish_registration(
-        credential: RegistrationCredential, *, email: Email, request: Request
-    ) -> CredentialIdentity:
+    @app.post("/webauthn/register")
+    def finish_registration(credential: dict[str, object], *, email: Email, request: Request) -> CredentialIdentity:
         try:
-            return rp.finish_registration(credential.model_dump(), expected_email=email, session_id=session_id(request))
+            return rp.finish_registration(credential, expected_email=email, session_id=session_id(request))
         except CredentialError:
             if backend.get_credential_ids_for_user(email):
                 raise already_registered()
             raise
 
-    @app.post("/webauthn/authenticate/options", response_model=None, responses={200: {"model": AuthenticationOptions}})
-    def start_authentication(email: Email, *, request: Request) -> AuthenticationOptions:
+    @app.post("/webauthn/authenticate/options")
+    def start_authentication(email: Email, *, request: Request) -> Mapping[str, object]:
+        # Non-discoverable credentials need their IDs in the browser's options.
+        # The manager checks current enrollment separately when it issues the challenge.
         credential_ids = backend.get_credential_ids_for_user(email)
         if not credential_ids:
             raise HTTPException(status_code=400, detail="No credential is registered for this email.")
         return rp.start_authentication(email, session_id=session_id(request), credential_ids=credential_ids)
 
-    @app.post("/webauthn/authenticate", response_model=CredentialIdentityResponse)
-    def finish_authentication(credential: AuthenticationCredential, *, request: Request) -> CredentialIdentity:
-        identity = rp.finish_authentication(credential.model_dump(), session_id=session_id(request))
+    @app.post("/webauthn/authenticate")
+    def finish_authentication(credential: dict[str, object], *, request: Request) -> CredentialIdentity:
+        identity = rp.finish_authentication(credential, session_id=session_id(request))
         request.session.clear()
         request.session["email"] = identity["email"]
         return identity

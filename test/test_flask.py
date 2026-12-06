@@ -15,7 +15,7 @@ from cryptography.hazmat.primitives.asymmetric import ec
 from flask import Flask, session
 from flask.cli import ScriptInfo
 from flask.testing import FlaskClient
-from werkzeug.exceptions import TooManyRequests
+from werkzeug.exceptions import HTTPException
 
 from pywarp import CredentialIdentity, RelyingPartyManager
 from pywarp.flask import create_blueprint
@@ -45,33 +45,25 @@ class TestFlaskBlueprint(unittest.TestCase):
         for route in ("register/options", "register"):
             response = self.client.post("/webauthn/" + route, json={"email": self.account})
             self.assertEqual(response.status_code, 403)
-            self.assertEqual(response.get_json(), {"error": "Credential enrollment requires authorization"})
         path = "/webauthn/authenticate/options"
         invalid_payloads: tuple[object, ...] = ({}, {"email": 1}, {"email": "a" * 321}, [])
         for invalid in invalid_payloads:
             with self.subTest(invalid=invalid):
                 response = self.client.post(path, json=invalid)
                 self.assertEqual(response.status_code, 400)
-                self.assertIsInstance(response.get_json()["error"], str)
         malformed = self.client.post(path, data="{", content_type="application/json")
         self.assertEqual(malformed.status_code, 400)
-        self.assertIsInstance(malformed.get_json()["error"], str)
         wrong_media_type = self.client.post(path, data={"email": self.account})
         self.assertEqual(wrong_media_type.status_code, 415)
-        self.assertIsInstance(wrong_media_type.get_json()["error"], str)
 
-    def test_http_error_preserves_headers_and_only_formats_blueprint_requests(self) -> None:
-        @self.app.before_request
-        def rate_limit() -> None:
-            raise TooManyRequests(retry_after=30)
+    def test_host_handles_http_errors(self) -> None:
+        @self.app.errorhandler(HTTPException)
+        def app_error(error: HTTPException) -> tuple[dict[str, str], int]:
+            return {"detail": error.name}, error.code or 500
 
-        limited = self.client.post("/webauthn/register/options", json={})
-        self.assertEqual(limited.status_code, 429)
-        self.assertEqual(limited.headers["Retry-After"], "30")
-        self.assertIsInstance(limited.get_json()["error"], str)
-        outside = self.client.get("/elsewhere")
-        self.assertEqual(outside.status_code, 429)
-        self.assertEqual(outside.mimetype, "text/html")
+        response = self.client.post("/webauthn/register/options", json={})
+        self.assertEqual(response.status_code, 403)
+        self.assertEqual(response.get_json(), {"detail": "Forbidden"})
 
     def test_browser_ceremonies(self) -> None:
         vector = json.loads((Path(__file__).parent / "fixtures/webauthn-3.json").read_text())["vectors"][0]

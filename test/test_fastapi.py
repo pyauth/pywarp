@@ -18,7 +18,7 @@ from sqlalchemy.engine import URL
 from starlette.middleware.sessions import SessionMiddleware
 
 from pywarp import CredentialIdentity, RelyingPartyManager
-from pywarp.fastapi import WebAuthnRouter
+from pywarp.fastapi import create_router
 from pywarp.sqlalchemy import SQLAlchemyBackend
 from pywarp.util import b64url_encode
 from test import authentication_json, make_ec_credential, registration_json
@@ -154,35 +154,17 @@ class TestFastAPI(unittest.IsolatedAsyncioTestCase):
         def sign_in(identity: CredentialIdentity, *, request: Request, response: Response) -> None:
             response.headers["X-Account"] = identity["email"]
 
-        router = WebAuthnRouter(rp, session_id=session_id, enrollment_email=enrollment_email, on_sign_in=sign_in)
+        router = create_router(rp, session_id=session_id, enrollment_email=enrollment_email, on_sign_in=sign_in)
         app.include_router(router, prefix="/webauthn")
         api = app.openapi()
         self.assertEqual(len(api["paths"]), 4)
-        identity_schema = api["components"]["schemas"]["CredentialIdentityResponse"]
+        identity_schema = api["components"]["schemas"]["CredentialIdentity"]
         self.assertEqual(
             set(identity_schema["required"]), {"email", "user_handle", "credential_id", "public_key_algorithm"}
         )
-        self.assertEqual(identity_schema["properties"]["public_key_algorithm"]["type"], "integer")
-        for path, name in (
-            ("/webauthn/register/options", "RegistrationOptions"),
-            ("/webauthn/authenticate/options", "AuthenticationOptions"),
-            ("/webauthn/register", "CredentialIdentityResponse"),
-            ("/webauthn/authenticate", "CredentialIdentityResponse"),
-        ):
-            responses = api["paths"][path]["post"]["responses"]
-            schema = responses["200"]["content"]["application/json"]["schema"]
-            self.assertEqual(schema["$ref"], f"#/components/schemas/{name}")
-            error = responses["400"]["content"]["application/json"]["schema"]
-            error_schema = api["components"]["schemas"][error["$ref"].split("/")[-1]]
-            self.assertEqual(error_schema["properties"]["detail"]["type"], "string")
-        registration_schema = api["components"]["schemas"]["RegistrationOptions"]
-        self.assertIn("user", registration_schema["required"])
-        self.assertIn("rp", registration_schema["required"])
-        self.assertIn("pubKeyCredParams", registration_schema["required"])
-        authentication_schema = api["components"]["schemas"]["AuthenticationOptions"]
-        self.assertIn("challenge", authentication_schema["required"])
-        self.assertIn("allowCredentials", authentication_schema["properties"])
-        self.assertNotIn("allowCredentials", authentication_schema["required"])
+        for path in ("/webauthn/register", "/webauthn/authenticate"):
+            result_schema = api["paths"][path]["post"]["responses"]["200"]["content"]["application/json"]["schema"]
+            self.assertEqual(result_schema["$ref"], "#/components/schemas/CredentialIdentity")
         asgi = httpx.ASGITransport(app=app)
         async with (
             httpx.AsyncClient(transport=asgi, base_url="https://example.org") as browser,
@@ -241,5 +223,9 @@ class TestFastAPI(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(result.headers["X-Account"], account)
             replay = await browser.post("/webauthn/authenticate", json=assertion)
             self.assertEqual(replay.status_code, 400)
-            malformed = await browser.post("/webauthn/authenticate", json={})
-            self.assertEqual(malformed.status_code, 422)
+            for path in ("/webauthn/register", "/webauthn/authenticate"):
+                malformed = await browser.post(path, headers=authorize, json={})
+                self.assertEqual(malformed.status_code, 400)
+                self.assertEqual(malformed.json(), {"detail": "WebAuthn ceremony failed"})
+                wrong_body = await browser.post(path, headers=authorize, json=["credential"])
+                self.assertEqual(wrong_body.status_code, 422)

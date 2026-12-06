@@ -325,61 +325,27 @@ shows how to supply a fresh backend for each test.
 FastAPI
 -------
 
-Install ``pywarp[fastapi]`` to use the FastAPI router and SQLAlchemy storage backend.
-``WebAuthnRouter`` accepts a configured relying party and mounts four POST endpoints.
+Install ``pywarp[fastapi]`` and mount the four POST routes with ``app.include_router()``.
 Use application dependencies to identify the browser session and authorize the account
 for both enrollment requests. On successful sign-in, the router calls
 ``on_sign_in(identity, request=request, response=response)`` with the verified ``CredentialIdentity``.
 
 .. code-block:: python
 
-    from pywarp.fastapi import WebAuthnRouter
+    from pywarp.fastapi import create_router
 
     app.include_router(
-        WebAuthnRouter(rp, session_id=get_session_id, enrollment_email=require_account, on_sign_in=start_login),
+        create_router(rp, session_id=get_session_id, enrollment_email=require_account, on_sign_in=start_login),
         prefix="/webauthn",
     )
 
 * POST ``/webauthn/register/options`` to get creation options for the authorized account.
   Send the browser's ``credential.toJSON()`` to ``/webauthn/register``. Both finish routes return a ``CredentialIdentity`` as JSON.
 * POST ``{"email": "user@example.org"}`` to ``/webauthn/authenticate/options`` to get request options.
-  Send ``credential.toJSON()`` to ``/webauthn/authenticate``. The sign-in callback receives the account
-  bound to the completed ceremony.
+  Send ``credential.toJSON()`` to ``/webauthn/authenticate``. The sign-in callback receives the verified credential and account.
 
-The router calls ``on_sign_in`` as a regular synchronous Python function. It can
-set a cookie or response header. For a login service that needs ``await`` or its
-own dependencies, the application can provide the finish route itself. In this
-alternative to mounting the bundled routes, ``get_session_id`` returns the session
-ID used at the start. The application's account service checks that the account
-can sign in and issues its session cookie.
-
-.. code-block:: python
-
-    from typing import Annotated
-
-    from fastapi import Depends, HTTPException, Response
-    from starlette.concurrency import run_in_threadpool
-
-    from pywarp import CredentialIdentity, VerificationError
-    from pywarp.fastapi import AuthenticationCredential, CredentialIdentityResponse
-    from .accounts import AccountService, get_accounts, get_session_id
-
-    @app.post("/webauthn/authenticate", response_model=CredentialIdentityResponse)
-    async def finish_sign_in(
-        credential: AuthenticationCredential,
-        *,
-        response: Response,
-        session_id: Annotated[str, Depends(get_session_id)],
-        accounts: Annotated[AccountService, Depends(get_accounts)],
-    ) -> CredentialIdentity:
-        try:
-            identity = await run_in_threadpool(
-                rp.finish_authentication, credential.model_dump(), session_id=session_id
-            )
-        except VerificationError as exc:
-            raise HTTPException(status_code=400, detail="WebAuthn ceremony failed") from exc
-        await accounts.start_session(identity["email"], response=response)
-        return identity
+The sign-in callback runs synchronously. Applications that need an async login handler can
+call ``rp.finish_authentication()`` in their own route and use the returned ``CredentialIdentity``.
 
 The ``examples/fastapi`` app uses SQLite and a signed session cookie. From a checkout,
 start it with a trusted localhost TLS certificate and a session signing secret::
@@ -432,8 +398,7 @@ configured with your storage backend. If your app uses Flask-SQLAlchemy, build
 During database setup, call ``backend.metadata.create_all(db.engine)`` inside an
 app context or include the metadata in your migrations. Configure Flask's
 ``SECRET_KEY`` and serve the app over HTTPS. By default, the blueprint binds
-each challenge to a random identifier in the Flask session. To use an existing
-session identifier, supply a ``session_id`` callback.
+each challenge to a random identifier in the Flask session.
 
 All four routes accept JSON POST requests. Send ``{}`` to
 ``/webauthn/register/options`` and the browser's ``credential.toJSON()`` to
@@ -446,10 +411,8 @@ which accounts may sign in, check that policy in the callback and call
 ``abort(403)`` to deny access. Both finish routes return the identity as JSON.
 
 WebAuthn verification failures return HTTP 400 with
-``{"error": "WebAuthn verification failed"}``. HTTP errors raised inside a
-matched route also return a JSON ``error`` message with their status and
-headers. Flask handles unmatched URLs and methods according to the app's
-routing and error configuration.
+``{"error": "WebAuthn verification failed"}``. Flask handles HTTP errors from the routes
+and the application's callbacks using the application's error handlers.
 
 Example Flask app
 -----------------
@@ -485,80 +448,39 @@ From a checkout, install the documentation dependencies and build the HTML site:
     python -m pip install ".[docs]"
     make docs
 
-Django and Django REST Framework
---------------------------------
+Django
+------
 
-Install the Django REST Framework adapter with ``pip install "pywarp[django]"``.
-It provides ceremony views for projects using Django authentication, CSRF middleware, and
-server-side sessions. Configure the relying party with your application's credential storage
-backend and mount the views in your URL configuration.
-
-.. code-block:: python
+Install ``pywarp[django]`` to use the four JSON POST routes with Django's default user model,
+authentication middleware and sessions. Given the relying party configured above, mount them in
+your URL configuration::
 
     from django.urls import include, path
-    from pywarp import RelyingPartyManager
     from pywarp.django import ceremony_urls
-    from .accounts import credential_backend
 
-    rp = RelyingPartyManager("My site", rp_id="login.example.org", credential_storage_backend=credential_backend,
-                             require_user_verification=True)
     urlpatterns = [path("webauthn/", include(ceremony_urls(rp)))]
 
-Both registration views read the signed-in user's email from the Django user model's
-``EMAIL_FIELD``, which defaults to ``email``. Your application must verify ownership of each
-address and enforce uniqueness before enrolling credentials. Django's default user model
-allows duplicate email addresses. When an address changes, migrate or revoke its WebAuthn
-credential bindings before assigning the old address to another user.
+To add a key, the signed-in browser posts to ``register/options``, creates the credential, and
+posts it to ``register``. Both views take the account from ``request.user.email``. PyWARP
+uses email to identify accounts, so the application must verify each email and keep it unique.
+Migrate or revoke enrolled credentials before assigning an old address to someone else.
 
-On sign-in, the adapter verifies the credential, looks up the returned email in the same
-field, and requires it to identify a single active user. The adapter calls
-``django.contrib.auth.login()``, which selects the backend automatically when
-``AUTHENTICATION_BACKENDS`` has one entry. If you use multiple backends or need additional
-account checks, provide your own authentication finish view. Apply your login policy to
-the verified account and pass the chosen backend's dotted path to ``login()`` when needed.
-
-All four endpoints accept JSON POSTs with Django's CSRF token in ``X-CSRFToken``. Send an empty
-object to ``register/options``, or an object containing ``email`` to ``authenticate/options``. Submit
-the browser's ``credential.toJSON()`` result directly to ``register`` or ``authenticate``. The manager
-owns WebAuthn verification and can also be used directly when the application supplies custom
-attestation settings, PRF inputs, or a credential allowlist.
-
-The four URL names are ``pywarp-start-registration``, ``pywarp-finish-registration``,
-``pywarp-start-authentication`` and ``pywarp-finish-authentication``. Use them with
-Django's ``reverse()``. DRF's built-in OpenAPI generator describes the JSON request
-and successful HTTP 200 response for each operation. Install ``inflection`` and
-``uritemplate`` to run the generator.
-
-To apply a DRF policy to an individual route, mount its view directly. For example,
-an application can apply its existing sign-in throttle to the options endpoint::
-
-    from django.urls import path
-    from pywarp.django import StartAuthenticationView
-    from .accounts import SignInThrottle
-
-    urlpatterns = [
-        path(
-            "webauthn/authenticate/options",
-            StartAuthenticationView.as_view(manager=rp, throttle_classes=[SignInThrottle]),
-            name="pywarp-start-authentication",
-        ),
-    ]
-
-For account-specific enrollment rules, mount both ``StartRegistrationView`` and
-``FinishRegistrationView`` with ``manager=rp`` and
-``permission_classes=[IsAuthenticated, CanEnrollCredential]``. Implement your application's
-``CanEnrollCredential.has_permission()`` to check ``request.user`` on both requests.
+To sign in, POST ``{"email": "user@example.org"}`` to ``authenticate/options`` and the browser's
+signed response to ``authenticate``. After verification, the view looks up the Django user by email
+and calls ``django.contrib.auth.login()``. Send Django's CSRF token in the ``X-CSRFToken`` header
+on all four requests. If your application has its own enrollment or login policy, use the manager
+in your own views.
 
 Deploying the Django example
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 
-The standalone WSGI app in ``examples/django`` includes a browser interface. Its
+The standalone signup demo in ``examples/django`` uses Django REST Framework and includes a browser interface. Its
 ``passkeys`` app contains the example's ORM storage backend, models, and migrations.
 Run these commands from the repository root on a POSIX host.
 
 .. code-block:: sh
 
-    python -m pip install ".[django]" gunicorn
+    python -m pip install ".[django]" "djangorestframework>=3.16,<4" gunicorn
     cd examples/django
     export DJANGO_SECRET_KEY="$(python -c 'import secrets; print(secrets.token_urlsafe(48))')"
     export PYWARP_RP_ID=login.example.org

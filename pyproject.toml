@@ -36,15 +36,13 @@ Documentation = "https://pyauth.github.io/pywarp/"
 "Change Log" = "https://github.com/pyauth/pywarp/blob/main/Changes.rst"
 
 [project.optional-dependencies]
-django = ["Django >= 5.2, < 7", "djangorestframework >= 3.16, < 4"]
+django = ["Django >= 5.2, < 7"]
 dynamodb = ["pynamodb >= 6.1.0, < 7"]
-fastapi = ["fastapi >= 0.100", "pydantic >= 2", "sqlalchemy >= 2"]
+fastapi = ["fastapi >= 0.100", "pydantic >= 2"]
 tests = [
     "build",
     "django-stubs",
-    "djangorestframework-stubs",
-    "inflection",
-    "uritemplate",
+    "djangorestframework >= 3.16, < 4",
     "pywarp[django]",
     "coverage",
     "mypy",
@@ -55,6 +53,7 @@ tests = [
     "ruff",
     "pywarp[flask]",
     "Flask-SQLAlchemy >= 3.1.0",
+    "sqlalchemy >= 2",
     "wheel",
 ]
 docs = ["furo", "sphinx"]
@@ -84,7 +83,7 @@ ignore = ["F401"]
 strict = true
 files = ["pywarp", "test"]
 mypy_path = ["test", "examples/django"]
-plugins = ["mypy_django_plugin.main", "mypy_drf_plugin.main"]
+plugins = ["mypy_django_plugin.main"]
 
 [tool.django-stubs]
 django_settings_module = "django_settings"

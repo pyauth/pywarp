@@ -1,3 +1,8 @@
+Changes for v1.0.1 (2026-12-05)
+===============================
+
+-  Add account-scoped credential removal to storage backends (#85)
+
 Changes for v1.0.0 (2026-12-05)
 ===============================
 

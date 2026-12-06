@@ -64,187 +64,75 @@ the `cryptography installation docs <https://cryptography.io/en/latest/installat
 Using PyWARP
 ------------
 
-The examples below use SQLite and SQLAlchemy 2. Install them with
-``python -m pip install pywarp "SQLAlchemy>=2"``. The RP ID scopes a credential to a domain.
-For a page at ``https://login.example.org:8443``, the RP ID can be ``login.example.org``
-or its registrable parent domain ``example.org``. The browser prevents a phishing site on an
-unrelated domain from requesting credentials for that RP ID.
+This Flask app lets a signed-in user add a passkey to their account and use it the next time
+they sign in. It uses SQLite to store credentials and challenges. The example dependencies are
+available with ``pip install "pywarp[flask]" "SQLAlchemy>=2"``.
 
-PyWARP checks the page's *origin*, which includes the scheme, host and port. By default,
-it expects ``https://<rp_id>``. When the page uses a subdomain of the RP ID or a non-default
-port, include its full origin in ``expected_origins``.
+Each operation has two routes. The first returns options for the browser, including a fresh
+challenge. The browser asks the authenticator to create a credential or sign the challenge,
+then posts ``credential.toJSON()`` to the second route. The Flask session lets PyWARP check
+that both requests came from the same browser session.
 
 .. code-block:: python
 
+    import os
     from secrets import token_urlsafe
 
+    from flask import Flask, abort, request, session
     from sqlalchemy import create_engine
 
     from pywarp import RelyingPartyManager, VerificationError
     from pywarp.sqlalchemy import SQLAlchemyBackend
 
+    app = Flask(__name__)
+    app.secret_key = os.environ["FLASK_SECRET_KEY"]
+
     engine = create_engine("sqlite:///passkeys.sqlite3")
     backend = SQLAlchemyBackend(engine)
     backend.metadata.create_all(engine)
     rp = RelyingPartyManager(
-        "Example",
-        rp_id="example.org",
-        expected_origins=["https://login.example.org:8443"],
-        credential_storage_backend=backend,
+        "Example", rp_id="example.org", credential_storage_backend=backend,
+        require_user_verification=True,
     )
 
-    def webauthn_session_id(session):
-        if "webauthn_session_id" not in session:
-            session["webauthn_session_id"] = token_urlsafe(32)
-        return session["webauthn_session_id"]
+    def session_id():
+        return session.setdefault("webauthn_session_id", token_urlsafe(32))
 
-The start and finish handlers run on separate HTTP requests. Pass your framework's session
-to the helper on both requests. It reuses one ``session_id`` for the application session.
-PyWARP generates a fresh challenge for each ceremony and checks that the response belongs
-to the same session. It rejects expired or reused challenges. On ``VerificationError``, fail
-the request before changing login state.
+    def signed_in_email():
+        # The site's existing login sets this after it verifies the user.
+        if "email" not in session:
+            abort(401)
+        return session["email"]
 
-WebAuthn also defines an `authenticator session <https://www.w3.org/TR/webauthn-3/#authenticator-session>`_.
-That is the connection between the browser and the authenticator. Your application manages its own session.
+    @app.post("/webauthn/register/options")
+    def start_registration():
+        return rp.start_registration(signed_in_email(), session_id=session_id())
 
-The start handler returns a JSON-ready dictionary. Its Python type is
-``pywarp.RegistrationOptions`` or ``pywarp.AuthenticationOptions``. In the browser, pass those options to
-the appropriate function below and POST its result as JSON to the finish handler
-with the same session cookie and the framework's CSRF protection.
-
-.. code-block:: javascript
-
-    async function createCredential(options) {
-        const publicKey = PublicKeyCredential.parseCreationOptionsFromJSON(options);
-        const credential = await navigator.credentials.create({publicKey});
-        return credential.toJSON();
-    }
-
-    async function getAssertion(options) {
-        const publicKey = PublicKeyCredential.parseRequestOptionsFromJSON(options);
-        const credential = await navigator.credentials.get({publicKey});
-        return credential.toJSON();
-    }
-
-Sign up and sign in with a passkey
-~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
-
-Your signup flow reserves a new account name and places it in
-``session["signup_email"]``. Enforce that reservation across competing signup
-requests. If the address is used for account recovery, verify mailbox ownership.
-Use the reserved account for both registration handlers.
-
-.. code-block:: python
-
-    def signup_options(session):
-        return rp.start_registration(
-            session["signup_email"], session_id=webauthn_session_id(session), require_user_verification=True
-        )
-
-    def complete_signup(credential, *, session):
+    @app.post("/webauthn/register")
+    def finish_registration():
         return rp.finish_registration(
-            credential, expected_email=session["signup_email"], session_id=webauthn_session_id(session),
-            require_user_verification=True,
+            request.get_json(), expected_email=signed_in_email(), session_id=session_id()
         )
 
-Activate the reserved account after registration succeeds. PyWARP has stored the
-credential ID and public key for that account. The sign-in handlers below take the email
-entered on the sign-in form and rely on the authenticator to find a discoverable credential.
-PyWARP sets ``residentKey`` to ``"preferred"`` at registration. An authenticator can therefore
-create a non-discoverable credential, which needs its ID in the sign-in options.
+    @app.post("/webauthn/authenticate/options")
+    def start_authentication():
+        email = request.get_json()["email"]
+        return rp.start_authentication(email, session_id=session_id())
 
-.. code-block:: python
-
-    def signin_options(email, *, session):
-        return rp.start_authentication(
-            email, session_id=webauthn_session_id(session), require_user_verification=True
-        )
-
-    def complete_signin(credential, *, session):
-        return rp.finish_authentication(
-            credential, session_id=webauthn_session_id(session), require_user_verification=True
-        )
-
-Both finish methods return a ``pywarp.CredentialIdentity`` dictionary describing the
-verified credential and its account. The ``email`` is the application's account name.
-The opaque ``user_handle`` stays the same across an account's credentials, and
-``credential_id`` identifies one enrolled credential. The user handle and credential ID
-are unpadded base64url strings. ``public_key_algorithm``
-is the integer COSE algorithm ID for the credential's public key. PyWARP supplies
-the verified account handle even when the authenticator omits ``userHandle`` on
-sign-in. Check that the returned account is active before creating its login session.
-
-These sign-in options and the packaged Django, FastAPI and Flask sign-in routes omit
-``allowCredentials`` to keep the account's enrolled credential IDs private. A browser can
-select only a discoverable credential in this flow. The standalone demos send stored IDs
-for the email entered on the form so non-discoverable credentials work there too. Doing
-this before authentication can reveal whether an email is enrolled.
-
-For MFA or step-up, use an application route that obtains the account from the pending
-login or authenticated session. Pass its enrolled IDs in ``credential_ids``, bind the
-challenge to the pending action, and supply the expected account at completion, as in
-`Use a credential for multifactor or step-up authentication`_.
-
-Enroll another credential for a signed-in account
-~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
-
-Authorize the account-settings action on **both** requests. Read the account
-from the signed-in session. PyWARP includes its enrolled credentials in the
-browser's exclusion list and adds the new credential to that account. The optional
-``display_name`` in ``start_registration`` names the **account** in the browser's account
-picker. If users give individual credentials nicknames such as "Travel key", store the
-nickname in your application alongside the account and credential ID.
-
-.. code-block:: python
-
-    def add_key_options(session):
-        return rp.start_registration(session["email"], session_id=webauthn_session_id(session))
-
-    def complete_add_key(credential, *, session):
-        return rp.finish_registration(
-            credential, expected_email=session["email"], session_id=webauthn_session_id(session)
-        )
-
-Use a credential for multifactor or step-up authentication
-~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
-
-In multifactor authentication (MFA), the user proves control of two or more distinct factors.
-For example, after checking a password, ask the user to sign with an enrolled credential.
-Step-up authentication asks an already signed-in user for additional proof before a sensitive
-action, such as changing account recovery settings. For a pending login, use the account whose
-password you checked. For a sensitive action, use the account in the signed-in session. Send that
-account's credential IDs to the browser so the authenticator can also find a non-discoverable credential.
-
-.. code-block:: python
-
-    def key_check_options(session, *, email, action_id):
-        ids = backend.get_credential_ids_for_user(email)
-        if not ids:
-            raise VerificationError("No credential enrolled for this account")
-        binding = token_urlsafe(32)
-        options = rp.start_authentication(
-            email, session_id=binding, credential_ids=ids, require_user_verification=True
-        )
-        session["pending_key_check"] = {"binding": binding, "email": email, "action_id": action_id}
-        return options
-
-    def complete_key_check(credential, *, session, authorize):
-        pending = session["pending_key_check"]
-        identity = rp.finish_authentication(
-            credential, expected_email=pending["email"], session_id=pending["binding"],
-            require_user_verification=True,
-        )
-        del session["pending_key_check"]
-        authorize(pending["action_id"], identity=identity)
+    @app.post("/webauthn/authenticate")
+    def finish_authentication():
+        identity = rp.finish_authentication(request.get_json(), session_id=session_id())
+        session.clear()
+        session["email"] = identity["email"]
         return identity
 
-Supply an application callback that completes the pending login or action for the verified account.
-Here the application generates a new ``session_id`` for each pending action and saves it in the
-application session. Passing it to both calls ties the verified response to that particular action.
-This endpoint requires the authenticator to verify its user, for example with a PIN or fingerprint.
-A password-plus-key flow that only requires the user to touch the key for the second factor
-can omit ``require_user_verification`` on both calls.
-A requirement set on the manager or recorded at issuance still applies.
+    @app.errorhandler(VerificationError)
+    def verification_failed(error):
+        return {"error": "Passkey verification failed."}, 400
+
+Both finish methods return a ``CredentialIdentity`` dictionary. Its ``email`` identifies the
+account and its ``credential_id`` identifies the credential. The sign-in route uses the verified
+email to establish the Flask login session.
 
 ML-DSA credentials
 ------------------

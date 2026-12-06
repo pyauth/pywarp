@@ -1,12 +1,10 @@
-"""Django JSON endpoints for registering WebAuthn credentials and signing in."""
+"""Django JSON endpoints for registering WebAuthn credentials and verifying assertions."""
 
 import json
 from collections.abc import Callable
 from functools import wraps
 from secrets import token_urlsafe
 
-from django.contrib.auth import login
-from django.contrib.auth.models import User
 from django.core.exceptions import BadRequest, PermissionDenied, ValidationError
 from django.forms import EmailField
 from django.http import HttpRequest, HttpResponse, JsonResponse
@@ -65,9 +63,11 @@ def ceremony_urls(manager: RelyingPartyManager) -> list[URLPattern]:
     """Build four named JSON POST routes for Django's default User and server-side sessions.
 
     Mount the routes with ``include()`` and send Django's CSRF token with each POST.
-    Registration uses the signed-in user's email. Sign-in verifies the browser response,
-    then logs in the active user who owns that email. Applications must verify email
-    ownership and keep each enrolled address unique.
+    Registration uses the signed-in user's email. Applications must verify email
+    ownership and keep each enrolled address unique. Authentication returns the
+    verified credential identity. The application controls the Django login session.
+    To use a passkey for login or step-up, call ``manager.finish_authentication()``
+    in your own view and apply your account policy to its server-side result.
     """
 
     @_json_post
@@ -92,15 +92,7 @@ def ceremony_urls(manager: RelyingPartyManager) -> list[URLPattern]:
 
     @_json_post
     def finish_authentication(request: HttpRequest) -> JsonResponse:
-        identity = manager.finish_authentication(_json_object(request), session_id=_session_id(request))
-        try:
-            user = User.objects.get(email=identity["email"])
-        except (User.DoesNotExist, User.MultipleObjectsReturned):
-            user = None
-        if user is None or not user.is_active:
-            raise PermissionDenied("Account unavailable.")
-        login(request, user)
-        return JsonResponse(identity)
+        return JsonResponse(manager.finish_authentication(_json_object(request), session_id=_session_id(request)))
 
     return [
         path("register/options", start_registration, name="pywarp-start-registration"),

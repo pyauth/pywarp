@@ -347,11 +347,16 @@ posts it to ``register``. Both views take the account from ``request.user.email`
 uses email to identify accounts, so the application must verify each email and keep it unique.
 Migrate or revoke enrolled credentials before assigning an old address to someone else.
 
-To sign in, POST ``{"email": "user@example.org"}`` to ``authenticate/options`` and the browser's
-signed response to ``authenticate``. After verification, the view looks up the Django user by email
-and calls ``django.contrib.auth.login()``. Send Django's CSRF token in the ``X-CSRFToken`` header
-on all four requests. If your application has its own enrollment or login policy, use the manager
-in your own views.
+To verify a credential, POST ``{"email": "user@example.org"}`` to ``authenticate/options``
+and the browser's signed response to ``authenticate``. The view returns a ``CredentialIdentity``.
+An anonymous browser stays anonymous, and a signed-in browser keeps its current Django user.
+Send Django's CSRF token in the ``X-CSRFToken`` header on all four requests.
+
+To establish a login, call ``manager.start_authentication()`` and
+``manager.finish_authentication()`` in your own Django views with the same
+server-issued session binding. Apply your login policy to the identity returned by the finish call.
+Call ``django.contrib.auth.login()`` when your policy allows it. A JSON identity sent back
+by a browser is client input and cannot establish a login.
 
 Deploying the Django example
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~

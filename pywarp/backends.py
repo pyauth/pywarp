@@ -1,4 +1,5 @@
 import hashlib
+from abc import ABC, abstractmethod
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from secrets import token_bytes
@@ -28,7 +29,7 @@ class Challenge:
         cls, value: bytes, *, session_id: str, purpose: Literal["registration", "authentication"]
     ) -> "Challenge":
         if not isinstance(session_id, str) or not session_id:
-            raise ChallengeError("A server-side session ID is required")
+            raise ChallengeError("session_id must be a nonempty string issued by the application")
         return cls(value, session_binding=hashlib.sha256(session_id.encode()).digest(), purpose=purpose)
 
 
@@ -47,17 +48,15 @@ class AccountSnapshot:
     require_user_verification: bool = False
 
 
-class CredentialStorageBackend:
-    def __init__(self) -> None:
-        raise NotImplementedError(
-            "Implementers should subclass CredentialStorageBackend and pass the subclass instance"
-            " when instantiating RelyingPartyManager."
-        )
+class CredentialStorageBackend(ABC):
+    """Implement the abstract methods to store WebAuthn credentials and single-use challenges."""
 
+    @abstractmethod
     def get_credential_ids_for_user(self, email: str) -> list[bytes]:
         """List the account's enrolled credential IDs. Return an empty list for a new account."""
         raise NotImplementedError()
 
+    @abstractmethod
     def get_or_create_user_handle(self, email: str) -> bytes:
         """Return the account's persistent opaque WebAuthn user handle (1–64 bytes), creating it if needed."""
         raise NotImplementedError()
@@ -68,10 +67,12 @@ class CredentialStorageBackend:
         user_handle = self.get_or_create_user_handle(email) if ids else None
         return AccountSnapshot(email, credential_ids=ids, user_handle=user_handle)
 
+    @abstractmethod
     def get_credential_for_user(self, email: str, *, credential_id: bytes) -> Credential:
         """Return the named credential owned by the account, or raise VerificationError."""
         raise NotImplementedError()
 
+    @abstractmethod
     def add_credential_for_user(self, email: str, *, credential: Credential, sign_count: int) -> None:
         """Add a key atomically, enforcing credential ID uniqueness within the account."""
         raise NotImplementedError()
@@ -79,9 +80,10 @@ class CredentialStorageBackend:
     def replace_credential_for_user(
         self, email: str, *, credential: Credential, expected_credential_id: bytes, sign_count: int
     ) -> None:
-        """Rotate only the named key to an unused ID after the application authorizes replacement."""
+        """Optional account-management operation. Rotate the named key after the application authorizes replacement."""
         raise NotImplementedError()
 
+    @abstractmethod
     def save_challenge(self, challenge: Challenge, *, account: AccountSnapshot, expires_at: datetime) -> None:
         """Insert the single-use challenge, expiry and complete account snapshot atomically.
 
@@ -90,14 +92,17 @@ class CredentialStorageBackend:
         """
         raise NotImplementedError()
 
+    @abstractmethod
     def get_challenge_account(self, challenge: Challenge) -> AccountSnapshot:
         """Read the snapshot saved with the matching, unexpired challenge or raise VerificationError."""
         raise NotImplementedError()
 
+    @abstractmethod
     def consume_challenge(self, challenge: Challenge, *, email: str) -> None:
         """Atomically check the account, binding, purpose and expiry, then consume once or raise VerificationError."""
         raise NotImplementedError()
 
+    @abstractmethod
     def complete_assertion(self, challenge: Challenge, *, email: str, credential: Credential, sign_count: int) -> None:
         """Atomically consume the attempt and advance the still-enrolled credential's signature counter."""
         raise NotImplementedError()

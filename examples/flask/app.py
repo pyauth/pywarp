@@ -2,11 +2,18 @@ import os
 from secrets import token_urlsafe
 from urllib.parse import urlsplit
 
-from flask import Flask, Response, jsonify, render_template, request, session
+from flask import Flask, render_template, request, session
 from flask_sqlalchemy import SQLAlchemy
 
-from pywarp import CredentialError, RelyingPartyManager, VerificationError
-from pywarp.flask import FlaskSQLAlchemyBackend
+from pywarp import (
+    AuthenticationOptions,
+    CredentialError,
+    CredentialIdentity,
+    RegistrationOptions,
+    RelyingPartyManager,
+    VerificationError,
+)
+from pywarp.sqlalchemy import SQLAlchemyBackend
 
 
 def create_app() -> Flask:
@@ -22,7 +29,7 @@ def create_app() -> Flask:
         raise ValueError("Configure PYWARP_SECRET_KEY to sign browser sessions")
     db = SQLAlchemy(app)
     with app.app_context():
-        backend = FlaskSQLAlchemyBackend(db)
+        backend = SQLAlchemyBackend(db.engine)
         rp = RelyingPartyManager(
             "PyWARP Flask demo",
             rp_id=os.environ.get("PYWARP_RP_ID", urlsplit(origin).hostname or ""),
@@ -46,48 +53,46 @@ def create_app() -> Flask:
     def browser_session() -> str:
         return str(session.setdefault("browser", token_urlsafe(32)))
 
-    def already_registered() -> tuple[Response, int]:
-        return jsonify(error="This email is already registered. Choose Sign in."), 409
+    def already_registered() -> tuple[dict[str, str], int]:
+        return {"error": "This email is already registered. Choose Sign in."}, 409
 
     @app.errorhandler(VerificationError)
-    def rejected(error: VerificationError) -> tuple[Response, int]:
-        return jsonify(error=str(error)), 400
+    def rejected(error: VerificationError) -> tuple[dict[str, str], int]:
+        return {"error": str(error)}, 400
 
     @app.post("/webauthn/register/options")
-    def start_registration() -> Response | tuple[Response, int]:
+    def start_registration() -> RegistrationOptions | tuple[dict[str, str], int]:
         email = submitted_email(body())
+        # Reject existing accounts before issuing a challenge. The unique index handles concurrent signups.
         if backend.get_credential_ids_for_user(email):
             return already_registered()
-        options = rp.start_registration(email, session_id=browser_session())
-        if options["excludeCredentials"]:
-            return already_registered()
-        return jsonify(options)
+        return rp.start_registration(email, session_id=browser_session())
 
     @app.post("/webauthn/register")
-    def finish_registration() -> Response | tuple[Response, int]:
+    def finish_registration() -> CredentialIdentity | tuple[dict[str, str], int]:
         credential = body()
         email = submitted_email(credential)
         try:
-            return jsonify(rp.finish_registration(credential, expected_email=email, session_id=browser_session()))
+            return rp.finish_registration(credential, expected_email=email, session_id=browser_session())
         except CredentialError:
             if backend.get_credential_ids_for_user(email):
                 return already_registered()
             raise
 
     @app.post("/webauthn/authenticate/options")
-    def start_authentication() -> Response | tuple[Response, int]:
+    def start_authentication() -> AuthenticationOptions | tuple[dict[str, str], int]:
         email = submitted_email(body())
         ids = backend.get_credential_ids_for_user(email)
         if not ids:
-            return jsonify(error="This email has no registered credential. Choose Register."), 404
-        return jsonify(rp.start_authentication(email, session_id=browser_session(), credential_ids=ids))
+            return {"error": "This email has no registered credential. Choose Register."}, 404
+        return rp.start_authentication(email, session_id=browser_session(), credential_ids=ids)
 
     @app.post("/webauthn/authenticate")
-    def finish_authentication() -> Response:
+    def finish_authentication() -> CredentialIdentity:
         identity = rp.finish_authentication(body(), session_id=browser_session())
         session.clear()
         session["email"] = identity["email"]
-        return jsonify(identity)
+        return identity
 
     @app.cli.command("init-db")
     def init_db() -> None:

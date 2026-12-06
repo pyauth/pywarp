@@ -2,7 +2,7 @@
 name = "pywarp"
 description = "Python WebAuthn Relying Party library"
 readme = "README.rst"
-requires-python = ">=3.10"
+requires-python = ">=3.11"
 license = "Apache-2.0"
 license-files = ["LICENSE"]
 authors = [{name = "Andrey Kislyuk", email = "kislyuk@gmail.com"}]
@@ -13,7 +13,6 @@ classifiers = [
     "Operating System :: MacOS :: MacOS X",
     "Operating System :: POSIX",
     "Programming Language :: Python :: 3",
-    "Programming Language :: Python :: 3.10",
     "Programming Language :: Python :: 3.11",
     "Programming Language :: Python :: 3.12",
     "Programming Language :: Python :: 3.13",
@@ -26,6 +25,7 @@ dependencies = [
     "cbor2 >= 6.3.0, < 7",
     "cryptography >= 50.0.2",
     "requests >= 2.34.2, < 3",
+    "typing-extensions >= 4.1; python_version == '3.11'",
 ]
 
 [project.urls]
@@ -36,13 +36,13 @@ Documentation = "https://pyauth.github.io/pywarp/"
 "Change Log" = "https://github.com/pyauth/pywarp/blob/main/Changes.rst"
 
 [project.optional-dependencies]
-django = ["Django >= 5.2, < 7", "djangorestframework >= 3.16, < 4"]
+django = ["Django >= 5.2, < 7"]
 dynamodb = ["pynamodb >= 6.1.0, < 7"]
-fastapi = ["fastapi >= 0.100", "pydantic >= 2", "sqlalchemy >= 2"]
+fastapi = ["fastapi >= 0.100", "pydantic >= 2"]
 tests = [
     "build",
     "django-stubs",
-    "djangorestframework-stubs",
+    "djangorestframework >= 3.16, < 4",
     "pywarp[django]",
     "coverage",
     "mypy",
@@ -52,10 +52,12 @@ tests = [
     "pywarp[dynamodb]",
     "ruff",
     "pywarp[flask]",
+    "Flask-SQLAlchemy >= 3.1.0",
+    "sqlalchemy >= 2",
     "wheel",
 ]
 docs = ["furo", "sphinx"]
-flask = ["Flask-SQLAlchemy >= 3.1.0"]
+flask = ["Flask >= 2.2.5"]
 
 [build-system]
 requires = ["hatchling>=1.27", "hatch-vcs"]
@@ -81,7 +83,7 @@ ignore = ["F401"]
 strict = true
 files = ["pywarp", "test"]
 mypy_path = ["test", "examples/django"]
-plugins = ["mypy_django_plugin.main", "mypy_drf_plugin.main"]
+plugins = ["mypy_django_plugin.main"]
 
 [tool.django-stubs]
 django_settings_module = "django_settings"

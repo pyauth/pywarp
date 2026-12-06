@@ -2,11 +2,12 @@ import hashlib
 import json
 import re
 import secrets
+import sys
 from collections.abc import Collection, Mapping
 from dataclasses import replace
 from datetime import datetime, timedelta, timezone
 from io import BytesIO
-from typing import Literal, TypedDict
+from typing import Literal, NotRequired
 from urllib.parse import urlsplit
 
 import cbor2
@@ -23,16 +24,64 @@ from .tpm import verify_tpm_attestation
 from .trust import CertificateTrust
 from .util import b64url_decode, b64url_encode
 
+if sys.version_info >= (3, 12):
+    from typing import TypedDict
+else:
+    # Pydantic needs the backport to generate FastAPI schemas on Python 3.11.
+    from typing_extensions import TypedDict
+
 _CREDENTIAL_ALGORITHMS = _supported_credential_algorithms()
 
 
-class _AuthenticationOptions(TypedDict, total=False):
+class _RelyingPartyEntity(TypedDict):
+    id: str
+    name: str
+
+
+class _UserEntity(TypedDict):
+    id: str
+    name: str
+    displayName: str
+
+
+class _CredentialParameter(TypedDict):
+    type: Literal["public-key"]
+    alg: int
+
+
+class _CredentialDescriptor(TypedDict):
+    type: Literal["public-key"]
+    id: str
+
+
+class _AuthenticatorSelection(TypedDict):
+    residentKey: Literal["preferred"]
+    userVerification: NotRequired[Literal["required"]]
+
+
+class RegistrationOptions(TypedDict):
+    """JSON options returned by start_registration for navigator.credentials.create()."""
+
+    challenge: str
+    rp: _RelyingPartyEntity
+    user: _UserEntity
+    pubKeyCredParams: list[_CredentialParameter]
+    timeout: int
+    excludeCredentials: list[_CredentialDescriptor]
+    authenticatorSelection: _AuthenticatorSelection
+    attestation: Literal["direct", "none"]
+    extensions: NotRequired[dict[str, object]]
+
+
+class AuthenticationOptions(TypedDict):
+    """JSON options returned by start_authentication for navigator.credentials.get()."""
+
     challenge: str
     rpId: str
     timeout: int
-    allowCredentials: list[dict[str, str]]
-    userVerification: Literal["required"]
-    extensions: dict[str, object]
+    allowCredentials: NotRequired[list[_CredentialDescriptor]]
+    userVerification: NotRequired[Literal["required"]]
+    extensions: NotRequired[dict[str, object]]
 
 
 class CredentialIdentity(TypedDict):
@@ -90,7 +139,7 @@ def _decode_challenge(challenge: object) -> bytes:
         raise ChallengeError("Invalid challenge encoding") from exc
 
 
-def _credential_descriptors(credential_ids: Collection[bytes]) -> list[dict[str, str]]:
+def _credential_descriptors(credential_ids: Collection[bytes]) -> list[_CredentialDescriptor]:
     return [{"type": "public-key", "id": b64url_encode(credential_id)} for credential_id in credential_ids]
 
 
@@ -147,9 +196,11 @@ def _ascii_hostname(hostname: str) -> str:
 class RelyingPartyManager:
     """Start and finish WebAuthn registration and authentication ceremonies.
 
-    Each start method generates a fresh random challenge, saves it for this
-    session, and returns options to send to the browser. The matching finish method
-    checks the response against that challenge and returns a ``CredentialIdentity``.
+    Each start method generates a fresh random challenge and returns options to send
+    to the browser. Pass the same application-issued ``session_id`` to start and finish.
+    It can identify the browser's application session or one pending action in it.
+    The finish method verifies the response against the challenge saved for that
+    ``session_id`` and returns a ``CredentialIdentity``.
 
     Your website is the relying party (RP). Configure ``rp_id`` with the domain
     you want the credentials to work on. For example, a page at
@@ -191,7 +242,7 @@ class RelyingPartyManager:
         self.rp_name = rp_name
         self._attestation_trust = dict(attestation_trust or {})
         self._allow_self_attestation = allow_self_attestation
-        self._attestation = (
+        self._attestation: Literal["direct", "none"] = (
             "direct" if self._attestation_trust or allow_self_attestation or allow_none_attestation is False else "none"
         )
         self._allow_none_attestation = (
@@ -247,7 +298,7 @@ class RelyingPartyManager:
         display_name: str | None = None,
         require_user_verification: bool = False,
         prf: PRFInputs | None = None,
-    ) -> dict[str, object]:
+    ) -> RegistrationOptions:
         """Save a registration challenge and return creation options for the browser.
 
         Use this for signup or to add another credential to an authorized account.
@@ -267,10 +318,10 @@ class RelyingPartyManager:
         account = AccountSnapshot(
             email, user_handle=user_handle, require_user_verification=self._requires_uv(require_user_verification)
         )
-        selection = {"residentKey": "preferred"}
+        selection: _AuthenticatorSelection = {"residentKey": "preferred"}
         if account.require_user_verification:
             selection["userVerification"] = "required"
-        options: dict[str, object] = {
+        options: RegistrationOptions = {
             "challenge": b64url_encode(challenge.value),
             "rp": {
                 "name": self.rp_name,
@@ -301,7 +352,7 @@ class RelyingPartyManager:
         credential_ids: Collection[bytes] | None = None,
         require_user_verification: bool = False,
         prf: PRFInputs | None = None,
-    ) -> _AuthenticationOptions:
+    ) -> AuthenticationOptions:
         """Save an authentication challenge for the account and return request options for the browser.
 
         By default, the browser receives no credential IDs and can offer discoverable
@@ -327,7 +378,7 @@ class RelyingPartyManager:
         backend = self.storage_backend
         challenge = self._new_challenge(session_id, purpose="authentication")
 
-        options: _AuthenticationOptions = {
+        options: AuthenticationOptions = {
             "challenge": b64url_encode(challenge.value),
             "rpId": self.rp_id,
             "timeout": int(self.challenge_lifetime.total_seconds() * 1000),

@@ -1,104 +1,110 @@
-"""Django REST Framework routes for WebAuthn registration and sign-in."""
+"""Django JSON endpoints for registering WebAuthn credentials and signing in."""
 
+import json
 from collections.abc import Callable
+from functools import wraps
 from secrets import token_urlsafe
-from typing import Protocol
 
-from django.contrib.sessions.backends.signed_cookies import SessionStore as CookieSessionStore
-from django.core.exceptions import ImproperlyConfigured
+from django.contrib.auth import login
+from django.contrib.auth.models import User
+from django.core.exceptions import BadRequest, PermissionDenied, ValidationError
+from django.forms import EmailField
+from django.http import HttpRequest, HttpResponse, JsonResponse
 from django.urls import URLPattern, path
-from rest_framework import serializers
-from rest_framework.authentication import SessionAuthentication
-from rest_framework.decorators import api_view, authentication_classes, parser_classes, permission_classes
-from rest_framework.exceptions import ValidationError
-from rest_framework.parsers import JSONParser
-from rest_framework.permissions import AllowAny, IsAuthenticated
-from rest_framework.request import Request
-from rest_framework.response import Response
+from django.views.decorators.cache import never_cache
+from django.views.decorators.csrf import csrf_protect
+from django.views.decorators.http import require_POST
 
-from pywarp import CredentialIdentity, RelyingPartyManager, VerificationError
+from pywarp import RelyingPartyManager, VerificationError
 
 
-class _AuthenticationOptions(serializers.Serializer[dict[str, str]]):
-    email = serializers.EmailField(max_length=254)
+def _json_object(request: HttpRequest) -> dict[str, object]:
+    try:
+        body = json.loads(request.body)
+    except (ValueError, RecursionError) as exc:
+        raise BadRequest("Expected a JSON object.") from exc
+    if not isinstance(body, dict):
+        raise BadRequest("Expected a JSON object.")
+    return body
 
 
-class SignInHandler(Protocol):
-    """Application callback that establishes a login from the verified credential identity."""
-
-    def __call__(self, request: Request, *, identity: CredentialIdentity) -> None: ...
-
-
-def _credential_json(request: Request) -> dict[str, object]:
-    data = request.data
-    if not isinstance(data, dict):
-        raise ValidationError("Expected a WebAuthn credential object.")
-    return data
-
-
-def _session_id(request: Request) -> str:
-    session = request.session
-    if isinstance(session, CookieSessionStore):
-        raise ImproperlyConfigured("PyWARP needs a server-side Django session backend.")
-    binding = session.setdefault("pywarp_binding", token_urlsafe(32))
-    if not isinstance(binding, str) or not binding:
-        raise ImproperlyConfigured("Invalid PyWARP binding in the Django session.")
+def _session_id(request: HttpRequest) -> str:
+    # The default Django session holds the same binding across the start and finish requests.
+    binding: str = request.session.setdefault("pywarp_binding", token_urlsafe(32))
     return binding
 
 
-def ceremony_urls(
-    manager: RelyingPartyManager,
-    *,
-    enrollment_email: Callable[[Request], str],
-    on_sign_in: SignInHandler,
-) -> list[URLPattern]:
-    """Build four DRF POST routes for Django sessions, ready to mount with `include()`.
+def _registration_email(request: HttpRequest) -> str:
+    # The application has verified that this email belongs to one account.
+    if not request.user.is_authenticated or not request.user.email:
+        raise PermissionDenied("Sign in with an account that has an email address.")
+    return request.user.email
 
-    `enrollment_email` authorizes enrollment for the authenticated user and returns
-    their unique, verified email. After authentication, ``on_sign_in(request, identity=identity)``
-    receives the verified ``CredentialIdentity`` so the application can establish its login session.
-    Both callbacks may raise DRF's PermissionDenied to enforce the application's account policy.
+
+def _json_post(handler: Callable[[HttpRequest], JsonResponse]) -> Callable[[HttpRequest], HttpResponse]:
+    @never_cache
+    @require_POST
+    @csrf_protect
+    @wraps(handler)
+    def view(request: HttpRequest) -> JsonResponse:
+        if request.content_type != "application/json" and request.body:
+            return JsonResponse({"detail": "Expected application/json."}, status=415)
+        try:
+            return handler(request)
+        except BadRequest as exc:
+            return JsonResponse({"detail": str(exc)}, status=400)
+        except PermissionDenied as exc:
+            return JsonResponse({"detail": str(exc)}, status=403)
+        except VerificationError:
+            return JsonResponse({"detail": "WebAuthn verification failed."}, status=400)
+
+    return view
+
+
+def ceremony_urls(manager: RelyingPartyManager) -> list[URLPattern]:
+    """Build four named JSON POST routes for Django's default User and server-side sessions.
+
+    Mount the routes with ``include()`` and send Django's CSRF token with each POST.
+    Registration uses the signed-in user's email. Sign-in verifies the browser response,
+    then logs in the active user who owns that email. Applications must verify email
+    ownership and keep each enrolled address unique.
     """
 
-    def start_registration(request: Request) -> object:
-        return manager.start_registration(enrollment_email(request), session_id=_session_id(request))
+    @_json_post
+    def start_registration(request: HttpRequest) -> JsonResponse:
+        email = _registration_email(request)
+        return JsonResponse(manager.start_registration(email, session_id=_session_id(request)))
 
-    def finish_registration(request: Request) -> object:
-        return manager.finish_registration(
-            _credential_json(request), expected_email=enrollment_email(request), session_id=_session_id(request)
+    @_json_post
+    def finish_registration(request: HttpRequest) -> JsonResponse:
+        email = _registration_email(request)
+        return JsonResponse(
+            manager.finish_registration(_json_object(request), expected_email=email, session_id=_session_id(request))
         )
 
-    def start_authentication(request: Request) -> object:
-        data = _AuthenticationOptions(data=request.data)
-        data.is_valid(raise_exception=True)
-        return manager.start_authentication(data.validated_data["email"], session_id=_session_id(request))
+    @_json_post
+    def start_authentication(request: HttpRequest) -> JsonResponse:
+        try:
+            email = EmailField(max_length=254).clean(_json_object(request).get("email"))
+        except ValidationError as exc:
+            raise BadRequest("Enter a valid email address.") from exc
+        return JsonResponse(manager.start_authentication(email, session_id=_session_id(request)))
 
-    def finish_authentication(request: Request) -> object:
-        identity = manager.finish_authentication(_credential_json(request), session_id=_session_id(request))
-        on_sign_in(request, identity=identity)
-        return identity
-
-    def route(pattern: str, *, handle: Callable[[Request], object], enrollment: bool = False) -> URLPattern:
-        @api_view(["POST"])
-        @authentication_classes([SessionAuthentication])
-        @permission_classes([IsAuthenticated] if enrollment else [AllowAny])
-        @parser_classes([JSONParser])
-        def endpoint(request: Request) -> Response:
-            # SessionAuthentication only checks CSRF automatically for authenticated users.
-            if not request.user.is_authenticated:
-                SessionAuthentication().enforce_csrf(request)
-            try:
-                response = Response(handle(request))
-            except VerificationError as exc:
-                raise ValidationError("WebAuthn verification failed.") from exc
-            response["Cache-Control"] = "no-store"
-            return response
-
-        return path(pattern, endpoint)
+    @_json_post
+    def finish_authentication(request: HttpRequest) -> JsonResponse:
+        identity = manager.finish_authentication(_json_object(request), session_id=_session_id(request))
+        try:
+            user = User.objects.get(email=identity["email"])
+        except (User.DoesNotExist, User.MultipleObjectsReturned):
+            user = None
+        if user is None or not user.is_active:
+            raise PermissionDenied("Account unavailable.")
+        login(request, user)
+        return JsonResponse(identity)
 
     return [
-        route("register/options", handle=start_registration, enrollment=True),
-        route("register", handle=finish_registration, enrollment=True),
-        route("authenticate/options", handle=start_authentication),
-        route("authenticate", handle=finish_authentication),
+        path("register/options", start_registration, name="pywarp-start-registration"),
+        path("register", finish_registration, name="pywarp-finish-registration"),
+        path("authenticate/options", start_authentication, name="pywarp-start-authentication"),
+        path("authenticate", finish_authentication, name="pywarp-finish-authentication"),
     ]

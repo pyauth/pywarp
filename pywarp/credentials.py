@@ -121,11 +121,7 @@ class CredentialPublicKey:
 
 
 class Credential:
-    def __init__(
-        self, credential_id: bytes | None = None, *, credential_public_key: bytes | BytesIO | None = None
-    ) -> None:
-        if credential_public_key is None:
-            raise TypeError("A credential public key is required")
+    def __init__(self, credential_id: bytes | None = None, *, credential_public_key: bytes | BytesIO) -> None:
         self.id = credential_id
         self.public_key = CredentialPublicKey(credential_public_key)
 

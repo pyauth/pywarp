@@ -83,6 +83,15 @@ class CredentialStorageBackend(ABC):
         """Optional account-management operation. Rotate the named key after the application authorizes replacement."""
         raise NotImplementedError()
 
+    def remove_credential_for_user(self, email: str, *, credential_id: bytes) -> None:
+        """Remove one enrolled credential after the application authorizes its removal.
+
+        Implementations must atomically delete the credential belonging to this account,
+        preserving its user handle and other credentials. Raise CredentialError if the
+        account does not have this credential. This account-management operation is optional.
+        """
+        raise NotImplementedError()
+
     @abstractmethod
     def save_challenge(self, challenge: Challenge, *, account: AccountSnapshot, expires_at: datetime) -> None:
         """Insert the single-use challenge, expiry and complete account snapshot atomically.
@@ -228,6 +237,20 @@ class DynamoBackend(CredentialStorageBackend):
         except UpdateError as exc:
             if exc.cause_response_code == "ConditionalCheckFailedException":
                 raise CredentialError("The account credential changed or already exists") from exc
+            raise
+
+    def remove_credential_for_user(self, email: str, *, credential_id: bytes) -> None:
+        from pynamodb.exceptions import UpdateError
+        from pynamodb.expressions.operand import Path
+
+        if not credential_id:
+            raise CredentialError("Unknown credential for this account")
+        entry = Path(self.UserModel.credentials)[credential_id.hex()]
+        try:
+            self.UserModel(email).update(actions=[entry.remove()], condition=entry.exists())
+        except UpdateError as exc:
+            if exc.cause_response_code == "ConditionalCheckFailedException":
+                raise CredentialError("Unknown credential for this account") from exc
             raise
 
     def save_challenge(self, challenge: Challenge, *, account: AccountSnapshot, expires_at: datetime) -> None:

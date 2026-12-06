@@ -5,7 +5,7 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from threading import Barrier
 
-from backend_contract import CeremonyBackendContract
+from backend_contract import RemovableCredentialBackendContract
 from sqlalchemy import create_engine, func, select
 
 from pywarp import ChallengeError, CredentialError
@@ -14,7 +14,7 @@ from pywarp.sqlalchemy import Account, PendingChallenge, SQLAlchemyBackend, Stor
 from test import make_ec_credential
 
 
-class TestSQLAlchemyBackend(CeremonyBackendContract, unittest.TestCase):
+class TestSQLAlchemyBackend(RemovableCredentialBackendContract, unittest.TestCase):
     backend: SQLAlchemyBackend
     email = "owner@example.org"
 

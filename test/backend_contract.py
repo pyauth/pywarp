@@ -5,7 +5,7 @@ from datetime import datetime, timedelta, timezone
 from secrets import token_bytes
 from typing import TYPE_CHECKING
 
-from pywarp import Credential, VerificationError
+from pywarp import Credential, CredentialError, VerificationError
 from pywarp.backends import AccountSnapshot, Challenge, CredentialStorageBackend
 from test import make_ec_credential
 
@@ -118,3 +118,29 @@ class CeremonyBackendContract(_Assertions):
         self.backend.complete_assertion(pending, email=account.email, credential=key, sign_count=6)
         with self.assertRaises(VerificationError):
             self.backend.get_challenge_account(pending)
+
+
+class RemovableCredentialBackendContract(CeremonyBackendContract):
+    """Additional storage checks for backends implementing credential removal."""
+
+    def test_removal_is_account_scoped_and_applies_to_pending_attempts(self) -> None:
+        account, key = self._account_with_key()
+        assert key.id is not None
+        sibling, _ = make_ec_credential(b"sibling")
+        self.backend.add_credential_for_user(account.email, credential=sibling, sign_count=0)
+        other = "other@example.org"
+        self.backend.add_credential_for_user(other, credential=key, sign_count=0)
+        pending = self._issue(self.backend.get_authentication_account(account.email))
+
+        self.backend.remove_credential_for_user(account.email, credential_id=key.id)
+        with self.assertRaises(CredentialError):
+            self.backend.remove_credential_for_user(account.email, credential_id=key.id)
+        with self.assertRaises(VerificationError):
+            self.backend.complete_assertion(pending, email=account.email, credential=key, sign_count=1)
+        self.backend.complete_assertion(pending, email=account.email, credential=sibling, sign_count=1)
+        self.assertEqual(self.backend.get_credential_ids_for_user(account.email), [b"sibling"])
+        self.assertEqual(self.backend.get_credential_ids_for_user(other), [key.id])
+
+        self.backend.remove_credential_for_user(account.email, credential_id=b"sibling")
+        self.assertEqual(self.backend.get_credential_ids_for_user(account.email), [])
+        self.assertEqual(self.backend.get_or_create_user_handle(account.email), account.user_handle)

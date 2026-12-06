@@ -3,7 +3,7 @@ import json
 import struct
 from datetime import datetime, timedelta, timezone
 
-from backend_contract import CeremonyBackendContract
+from backend_contract import RemovableCredentialBackendContract
 from cryptography.hazmat.primitives import hashes
 from cryptography.hazmat.primitives.asymmetric import ec
 from django.contrib.auth import get_user_model
@@ -97,7 +97,7 @@ class DjangoSignupDemoTests(TestCase):
         self.assertFalse(EnrolledCredential.objects.exists())
 
 
-class DjangoBackendTests(CeremonyBackendContract, TestCase):
+class DjangoBackendTests(RemovableCredentialBackendContract, TestCase):
     backend = DjangoBackend()
 
     def test_purge_expired_challenges(self) -> None:

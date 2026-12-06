@@ -204,6 +204,14 @@ creating an account. Implement ``replace_credential_for_user`` only if your
 application supports key rotation. After the application authorizes replacement,
 atomically replace the expected credential with an unused ID on the same account.
 
+To revoke a lost or retired credential, authorize the account-management action in
+your application, then call
+``backend.remove_credential_for_user(email, credential_id=credential_id)``
+with the authorized account and the raw credential ID in bytes. SQLAlchemy and
+DynamoDB implement this operation. They raise ``CredentialError`` if the
+credential is absent from that account. Removing the last credential preserves
+the account's user handle. Your application controls its existing login sessions.
+
 For a working implementation, see the
 `SQLAlchemy backend <https://github.com/pyauth/pywarp/blob/main/pywarp/sqlalchemy.py>`_.
 Its ``purge_expired_challenges()`` method removes abandoned records during

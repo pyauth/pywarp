@@ -4,7 +4,7 @@ from unittest.mock import call, patch
 from pynamodb.exceptions import UpdateError, VerboseClientError
 from pynamodb.expressions.operand import Path
 
-from pywarp import Credential, RelyingPartyManager, VerificationError
+from pywarp import Credential, CredentialError, RelyingPartyManager, VerificationError
 from pywarp.backends import Challenge, DynamoBackend
 from test import make_ec_credential
 
@@ -112,6 +112,25 @@ class TestDynamoCredentials(unittest.TestCase):
                 self.backend.replace_credential_for_user(
                     self.email, credential=replacement, expected_credential_id=b"missing", sign_count=2
                 )
+
+    def test_remove_checks_and_deletes_one_credential_in_one_write(self) -> None:
+        entry = Path(self.model.credentials)[self.first_id.hex()]
+        with patch.object(self.model, "update", autospec=True) as update:
+            self.backend.remove_credential_for_user(self.email, credential_id=self.first_id)
+            update.assert_called_once()
+            self.assertEqual(update.call_args.args[0].email, self.email)
+            self.assertEqual(update.call_args.kwargs["actions"], [entry.remove()])
+            self.assertEqual(str(update.call_args.kwargs["condition"]), str(entry.exists()))
+            update.side_effect = UpdateError(
+                cause=VerboseClientError({"Error": {"Code": "ConditionalCheckFailedException"}}, "UpdateItem")
+            )
+            with self.assertRaises(CredentialError):
+                self.backend.remove_credential_for_user(self.email, credential_id=self.first_id)
+            update.side_effect = UpdateError(
+                cause=VerboseClientError({"Error": {"Code": "ProvisionedThroughputExceededException"}}, "UpdateItem")
+            )
+            with self.assertRaises(UpdateError):
+                self.backend.remove_credential_for_user(self.email, credential_id=self.first_id)
 
     def test_get_or_create_user_handle_uses_the_winning_conditional_update(self) -> None:
         user = self.model(self.email)

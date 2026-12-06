@@ -73,6 +73,14 @@ class DjangoBackend(CredentialStorageBackend):
         if changed != 1:
             raise CredentialError("Unknown credential for this account")
 
+    def remove_credential_for_user(self, email: str, *, credential_id: bytes) -> None:
+        credentials = EnrolledCredential.objects.using(self.database).filter(
+            account_id=email, credential_id=credential_id
+        )
+        count, _ = credentials.delete()
+        if count != 1:
+            raise CredentialError("Unknown credential for this account")
+
     def save_challenge(self, challenge: Challenge, *, account: AccountSnapshot, expires_at: datetime) -> None:
         try:
             with transaction.atomic(using=self.database):

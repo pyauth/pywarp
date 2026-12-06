@@ -3,6 +3,7 @@ import json
 import os
 import struct
 from base64 import b64encode
+from unittest.mock import patch
 
 import cbor2
 import django
@@ -14,33 +15,23 @@ if not settings.configured:
     os.environ["DJANGO_SETTINGS_MODULE"] = "django_settings"
 django.setup()
 
-from django.contrib.auth import get_user_model, login  # noqa: E402
+from django.contrib.auth import get_user_model  # noqa: E402
 from django.core.management import call_command  # noqa: E402
 from django.middleware.csrf import get_token  # noqa: E402
 from django.test import Client, RequestFactory, TestCase  # noqa: E402
 from django.urls import include, path, reverse  # noqa: E402
 from rest_framework.authentication import BasicAuthentication, SessionAuthentication  # noqa: E402
 from rest_framework.permissions import IsAdminUser  # noqa: E402
-from rest_framework.request import Request  # noqa: E402
 from rest_framework.schemas.openapi import SchemaGenerator  # noqa: E402
 
 from pywarp import AuthenticationOptions, Credential, CredentialIdentity, RegistrationOptions, RelyingPartyManager  # noqa: E402
 from pywarp.django import StartAuthenticationView, ceremony_urls  # noqa: E402
 from test import MemoryBackend, authentication_json, make_ec_credential, registration_json  # noqa: E402
 
-
-def enrollment_email(request: Request) -> str:
-    return str(request.user.get_username())
-
-
-def sign_in(request: Request, *, identity: CredentialIdentity) -> None:
-    login(request, get_user_model().objects.get(username=identity["email"]))
-
-
 rp = RelyingPartyManager(
     "Test", rp_id="example.org", credential_storage_backend=MemoryBackend(), require_user_verification=True
 )
-ceremonies = ceremony_urls(rp, enrollment_email=enrollment_email, on_sign_in=sign_in)
+ceremonies = ceremony_urls(rp)
 
 
 class StaffAuthenticationView(StartAuthenticationView):
@@ -73,6 +64,10 @@ def registration_response(challenge: str, *, key: Credential) -> dict[str, objec
     )
 
 
+def verified_identity(email: str) -> CredentialIdentity:
+    return {"email": email, "user_handle": "dXNlcg", "credential_id": "a2V5", "public_key_algorithm": -7}
+
+
 class DjangoIntegrationTests(TestCase):
     email = "owner@example.org"
 
@@ -85,7 +80,7 @@ class DjangoIntegrationTests(TestCase):
         authenticate = "/webauthn/authenticate"
         public = Client()
         self.assertEqual(public.post(register + "/options").status_code, 403)
-        user = get_user_model().objects.create(username=self.email)
+        user = get_user_model().objects.create(username="owner", email=self.email)
         self.client.force_login(user)
         options = self.client.post(
             register + "/options", {"email": "other@example.org"}, content_type="application/json"
@@ -133,6 +128,56 @@ class DjangoIntegrationTests(TestCase):
         self.assertEqual(self.client.session["_auth_user_id"], str(user.pk))
         self.assertEqual(self.client.post(authenticate, assertion, content_type="application/json").status_code, 400)
         self.assertEqual(self.backend.sign_counts[self.email, key_id], 1)
+
+    def test_enrollment_requires_a_unique_email_on_both_requests(self) -> None:
+        user = get_user_model().objects.create(username="enrolling-owner")
+        self.client.force_login(user)
+        start = reverse("pywarp-start-registration")
+        finish = reverse("pywarp-finish-registration")
+        for route in (start, finish):
+            with self.subTest(missing_email=route):
+                rejected = self.client.post(route, {"email": self.email}, content_type="application/json")
+                self.assertEqual(rejected.status_code, 403)
+        user.email = self.email
+        user.save(update_fields=["email"])
+        started = self.client.post(start, {}, content_type="application/json")
+        self.assertEqual(started.status_code, 200)
+        key, _ = make_ec_credential(b"ambiguous-owner")
+        credential = registration_response(started.json()["challenge"], key=key)
+        get_user_model().objects.create(username="second-owner", email=self.email)
+        for route, payload in ((start, {}), (finish, credential)):
+            with self.subTest(duplicate_email=route):
+                rejected = self.client.post(route, payload, content_type="application/json")
+                self.assertEqual(rejected.status_code, 403)
+        self.assertEqual(self.backend.get_credential_ids_for_user(self.email), [])
+
+    def test_sign_in_requires_a_single_active_owner_of_the_verified_email(self) -> None:
+        route = reverse("pywarp-finish-authentication")
+        for case, active_flags in (("missing", ()), ("inactive", (False,)), ("ambiguous", (True, True))):
+            with self.subTest(case=case):
+                email = f"{case}@example.org"
+                for number, active in enumerate(active_flags):
+                    get_user_model().objects.create(username=f"{case}-{number}", email=email, is_active=active)
+                with patch.object(rp, "finish_authentication", return_value=verified_identity(email)) as verify:
+                    denied = self.client.post(route, {}, content_type="application/json")
+                verify.assert_called_once()
+                self.assertEqual(denied.status_code, 403)
+                self.assertNotIn("_auth_user_id", self.client.session)
+
+    def test_configured_email_field_is_used_for_enrollment_and_login(self) -> None:
+        user_model = get_user_model()
+        user = user_model.objects.create(username="owner", email="other@example.org", first_name=self.email)
+        with patch.object(user_model, "EMAIL_FIELD", "first_name"):
+            self.client.force_login(user)
+            options = self.client.post(reverse("pywarp-start-registration"), {}, content_type="application/json")
+            self.assertEqual(options.json()["user"]["name"], self.email)
+            self.client.logout()
+            with patch.object(rp, "finish_authentication", return_value=verified_identity(self.email)):
+                verified = self.client.post(
+                    reverse("pywarp-finish-authentication"), {}, content_type="application/json"
+                )
+            self.assertEqual(verified.status_code, 200)
+            self.assertEqual(self.client.session["_auth_user_id"], str(user.pk))
 
     def test_named_routes_and_openapi_contracts(self) -> None:
         api = SchemaGenerator(title="WebAuthn", patterns=ceremonies).get_schema(public=True)

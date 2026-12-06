@@ -1,31 +1,36 @@
 """Django REST Framework views for WebAuthn registration and sign-in."""
 
-from collections.abc import Callable
 from secrets import token_urlsafe
-from typing import Protocol
 
+from django.contrib.auth import get_user_model, login
+from django.contrib.auth.base_user import AbstractBaseUser
 from django.contrib.sessions.backends.signed_cookies import SessionStore as CookieSessionStore
-from django.core.exceptions import ImproperlyConfigured
+from django.core.exceptions import ImproperlyConfigured, MultipleObjectsReturned, ObjectDoesNotExist
 from django.urls import URLPattern, path
 from django.utils.decorators import method_decorator
 from django.views.decorators.cache import never_cache
 from rest_framework.authentication import SessionAuthentication
-from rest_framework.exceptions import ValidationError
+from rest_framework.exceptions import PermissionDenied, ValidationError
 from rest_framework.parsers import JSONParser
 from rest_framework.permissions import AllowAny, IsAuthenticated
 from rest_framework.request import Request
 from rest_framework.response import Response
 from rest_framework.views import APIView
 
-from pywarp import CredentialIdentity, RelyingPartyManager, VerificationError
+from pywarp import RelyingPartyManager, VerificationError
 
 from . import _django_schema as schemas
 
 
-class SignInHandler(Protocol):
-    """Application callback that establishes a login from the verified credential identity."""
-
-    def __call__(self, request: Request, *, identity: CredentialIdentity) -> None: ...
+def _active_user(email: str) -> AbstractBaseUser:
+    user_model = get_user_model()
+    try:
+        user = user_model._default_manager.get(**{user_model.get_email_field_name(): email})
+    except (ObjectDoesNotExist, MultipleObjectsReturned) as exc:
+        raise PermissionDenied("The credential must belong to one active account.") from exc
+    if not user.is_active:
+        raise PermissionDenied("The credential must belong to one active account.")
+    return user
 
 
 def _credential_json(request: Request) -> dict[str, object]:
@@ -73,12 +78,18 @@ class _CeremonyView(APIView):
 class _RegistrationView(_CeremonyView):
     permission_classes = [IsAuthenticated]
 
-    def enrollment_email(self, request: Request) -> str:
-        raise ImproperlyConfigured("Supply enrollment_email to authorize WebAuthn registration.")
+    def _account_email(self, request: Request) -> str:
+        user = request.user
+        if not isinstance(user, AbstractBaseUser):
+            raise PermissionDenied("Registration requires a signed-in Django user.")
+        email = user.serializable_value(user.get_email_field_name())
+        if not isinstance(email, str) or not email or _active_user(email) != user:
+            raise PermissionDenied("Registration requires an email belonging to the signed-in account.")
+        return email
 
 
 class StartRegistrationView(_RegistrationView):
-    """Return credential creation options for the account authorized by ``enrollment_email(request)``."""
+    """Return credential creation options for the signed-in Django user."""
 
     schema = schemas._CeremonySchema(
         "WebAuthnRegistrationOptions",
@@ -87,7 +98,7 @@ class StartRegistrationView(_RegistrationView):
     )
 
     def post(self, request: Request) -> Response:
-        email = self.enrollment_email(request)
+        email = self._account_email(request)
         return Response(self.get_manager().start_registration(email, session_id=_session_id(request)))
 
 
@@ -104,7 +115,7 @@ class FinishRegistrationView(_RegistrationView):
         return Response(
             self.get_manager().finish_registration(
                 _credential_json(request),
-                expected_email=self.enrollment_email(request),
+                expected_email=self._account_email(request),
                 session_id=_session_id(request),
             )
         )
@@ -128,7 +139,7 @@ class StartAuthenticationView(_CeremonyView):
 
 
 class FinishAuthenticationView(_CeremonyView):
-    """Verify the signed browser assertion and pass the resulting identity to the application's sign-in callback."""
+    """Verify the credential, find its active Django user by email and start a Django login session."""
 
     schema = schemas._CeremonySchema(
         "WebAuthnAuthentication",
@@ -136,39 +147,30 @@ class FinishAuthenticationView(_CeremonyView):
         response=schemas.WebAuthnCredentialIdentity,
     )
 
-    def on_sign_in(self, request: Request, *, identity: CredentialIdentity) -> None:
-        raise ImproperlyConfigured("Supply on_sign_in to establish a Django login.")
-
     def post(self, request: Request) -> Response:
         identity = self.get_manager().finish_authentication(_credential_json(request), session_id=_session_id(request))
-        self.on_sign_in(request, identity=identity)
+        login(request, _active_user(identity["email"]))
         return Response(identity)
 
 
-def ceremony_urls(
-    manager: RelyingPartyManager,
-    *,
-    enrollment_email: Callable[[Request], str],
-    on_sign_in: SignInHandler,
-) -> list[URLPattern]:
+def ceremony_urls(manager: RelyingPartyManager) -> list[URLPattern]:
     """Build four named DRF POST routes for Django sessions, ready to mount with ``include()``.
 
-    Both registration routes call ``enrollment_email(request)`` to authorize enrollment and get
-    the account's unique, verified email. After authentication, ``on_sign_in(request, identity=identity)``
-    receives the verified ``CredentialIdentity`` so the application can establish its login session.
-    Both callbacks may raise DRF's PermissionDenied to enforce the application's account policy.
+    Registration uses the signed-in user's Django email field. After verifying a credential,
+    the sign-in route finds its active owner by email and calls Django's ``login()``.
+    The application must verify email ownership and keep each enrolled address unique.
 
     Mount the individual view classes with ``as_view()`` to supply your own per-view DRF policies.
     """
     return [
         path(
             "register/options",
-            StartRegistrationView.as_view(manager=manager, enrollment_email=enrollment_email),
+            StartRegistrationView.as_view(manager=manager),
             name="pywarp-start-registration",
         ),
         path(
             "register",
-            FinishRegistrationView.as_view(manager=manager, enrollment_email=enrollment_email),
+            FinishRegistrationView.as_view(manager=manager),
             name="pywarp-finish-registration",
         ),
         path(
@@ -176,7 +178,7 @@ def ceremony_urls(
         ),
         path(
             "authenticate",
-            FinishAuthenticationView.as_view(manager=manager, on_sign_in=on_sign_in),
+            FinishAuthenticationView.as_view(manager=manager),
             name="pywarp-finish-authentication",
         ),
     ]

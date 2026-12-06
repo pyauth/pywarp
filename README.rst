@@ -498,18 +498,24 @@ backend and mount the views in your URL configuration.
     from django.urls import include, path
     from pywarp import RelyingPartyManager
     from pywarp.django import ceremony_urls
-    from .accounts import credential_backend, enrollment_email, sign_in
+    from .accounts import credential_backend
 
     rp = RelyingPartyManager("My site", rp_id="login.example.org", credential_storage_backend=credential_backend,
                              require_user_verification=True)
-    routes = ceremony_urls(rp, enrollment_email=enrollment_email, on_sign_in=sign_in)
-    urlpatterns = [path("webauthn/", include(routes))]
+    urlpatterns = [path("webauthn/", include(ceremony_urls(rp)))]
 
-Implement ``enrollment_email(request)`` to authorize credential registration and return the authenticated
-user's unique, verified email. The callback runs on both registration routes. Implement
-``sign_in(request, *, identity)`` to look up the account using ``identity["email"]``, check your login
-policy and establish a Django login. An application that permits email changes or reuse must migrate
-or remove the corresponding WebAuthn account before assigning the address to someone else.
+Both registration views read the signed-in user's email from the Django user model's
+``EMAIL_FIELD``, which defaults to ``email``. Your application must verify ownership of each
+address and enforce uniqueness before enrolling credentials. Django's default user model
+allows duplicate email addresses. When an address changes, migrate or revoke its WebAuthn
+credential bindings before assigning the old address to another user.
+
+On sign-in, the adapter verifies the credential, looks up the returned email in the same
+field, and requires it to identify a single active user. The adapter calls
+``django.contrib.auth.login()``, which selects the backend automatically when
+``AUTHENTICATION_BACKENDS`` has one entry. If you use multiple backends or need additional
+account checks, provide your own authentication finish view. Apply your login policy to
+the verified account and pass the chosen backend's dotted path to ``login()`` when needed.
 
 All four endpoints accept JSON POSTs with Django's CSRF token in ``X-CSRFToken``. Send an empty
 object to ``register/options``, or an object containing ``email`` to ``authenticate/options``. Submit
@@ -538,10 +544,10 @@ an application can apply its existing sign-in throttle to the options endpoint::
         ),
     ]
 
-Mount ``StartRegistrationView`` and ``FinishRegistrationView`` with ``manager`` and
-``enrollment_email``, and ``FinishAuthenticationView`` with ``manager`` and ``on_sign_in``.
-All four views can also be subclassed. Both registration views require an authenticated
-user by default. Keep enrollment authorization on both routes when supplying your own policies.
+For account-specific enrollment rules, mount both ``StartRegistrationView`` and
+``FinishRegistrationView`` with ``manager=rp`` and
+``permission_classes=[IsAuthenticated, CanEnrollCredential]``. Implement your application's
+``CanEnrollCredential.has_permission()`` to check ``request.user`` on both requests.
 
 Deploying the Django example
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~

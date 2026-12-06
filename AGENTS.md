@@ -10,6 +10,7 @@ Ask the maintainer before introducing any new API knob, including a parameter, f
 - Do not edit `docs/*.rst` directly. Sphinx includes the README and renders the API docstrings.
 - Keep Sphinx autodoc configuration and directives generic. Do not list individual symbols or members.
 - The release process generates `Changes.rst`. Do not edit it by hand.
+- Do not add any details about building the documentation to `README.rst`. That file contains only user-facing information, not contributor-facing information.
 
 ## Python API signatures
 

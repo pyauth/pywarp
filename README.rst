@@ -60,7 +60,7 @@ Installation
 
     pip install pywarp
 
-PyWARP requires Python 3.10 or later.
+PyWARP requires Python 3.11 or later.
 
 PyWARP depends on `cryptography <https://github.com/pyca/cryptography>`_, which in turn requires OpenSSL and CFFI. See
 the `cryptography installation docs <https://cryptography.io/en/latest/installation/>`_ for more details.

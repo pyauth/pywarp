@@ -2,15 +2,15 @@ import hashlib
 import json
 import re
 import secrets
+import sys
 from collections.abc import Collection, Mapping
 from dataclasses import replace
 from datetime import datetime, timedelta, timezone
 from io import BytesIO
-from typing import Literal
+from typing import Literal, NotRequired
 from urllib.parse import urlsplit
 
 import cbor2
-from typing_extensions import NotRequired, TypedDict
 
 from ._cbor import MAX_FIELD_BYTES, load_cbor
 from .android import verify_android_key
@@ -23,6 +23,12 @@ from .prf import PRFInputs
 from .tpm import verify_tpm_attestation
 from .trust import CertificateTrust
 from .util import b64url_decode, b64url_encode
+
+if sys.version_info >= (3, 12):
+    from typing import TypedDict
+else:
+    # Pydantic needs the backport to generate FastAPI schemas on Python 3.11.
+    from typing_extensions import TypedDict
 
 _CREDENTIAL_ALGORITHMS = _supported_credential_algorithms()
 

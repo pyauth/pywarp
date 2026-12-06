@@ -215,9 +215,10 @@ class RelyingPartyManager:
     `allow_none_attestation=True` to also accept a response without attestation
     in that configuration.
 
-    Set ``require_user_verification=True`` to require the authenticator to check
-    the person using it, for example with a PIN or fingerprint, during every
-    registration and authentication. Individual calls can also require this check.
+    Set ``require_user_verification=True`` to require the user verification flag
+    during every registration and authentication. Individual calls can also require
+    this check. The authenticator can verify the user with Touch ID, a PIN, or another
+    supported method. The flag records only whether user verification succeeded.
     """
 
     challenge_lifetime = timedelta(seconds=60)

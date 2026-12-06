@@ -73,6 +73,10 @@ challenge. The browser asks the authenticator to create a credential or sign the
 then posts ``credential.toJSON()`` to the second route. The Flask session lets PyWARP check
 that both requests came from the same browser session.
 
+The example sets ``require_user_verification=True`` for registration and sign-in. Touch ID
+and an authenticator PIN can both satisfy this requirement. PyWARP checks the WebAuthn
+user verification flag, which records only whether verification succeeded.
+
 .. code-block:: python
 
     import os

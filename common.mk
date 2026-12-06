@@ -35,6 +35,6 @@ release:
 	    git tag --annotate --file "$$notes" "$$TAG"; \
 	    python -m build --outdir "$$release_dir/dist"; \
 	    git push --atomic origin HEAD:refs/heads/main "refs/tags/$$TAG"; \
-	    gh release create "$$TAG" "$$release_dir"/dist/*.whl --verify-tag --title "$$TAG" --notes-file "$$notes"
+	    gh release create "$$TAG" "$$release_dir"/dist/*.whl --title "$$TAG" --notes-file "$$notes"
 
 .PHONY: release-major release-minor release-patch release

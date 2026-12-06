@@ -52,141 +52,288 @@ authentication best practices.
 
 Installation
 ------------
-::
 
-    pip install pywarp
+To run the examples on macOS or Linux, start in a terminal with Python 3.11 or later. Install PyWARP and
+the Flask demo's dependencies in a virtual environment::
 
-PyWARP requires Python 3.11 or later.
-
-PyWARP depends on `cryptography <https://github.com/pyca/cryptography>`_, which in turn requires OpenSSL and CFFI. See
-the `cryptography installation docs <https://cryptography.io/en/latest/installation/>`_ for more details.
+    git clone https://github.com/pyauth/pywarp.git
+    cd pywarp
+    python -m venv .venv
+    . .venv/bin/activate
+    python -m pip install ".[flask]" "Flask-SQLAlchemy>=3.1.0"
 
 Using PyWARP
 ------------
 
-The examples below use SQLite and SQLAlchemy 2. Install them with
-``python -m pip install pywarp "SQLAlchemy>=2"``. The RP ID scopes a credential to a domain.
-For a page at ``https://login.example.org:8443``, the RP ID can be ``login.example.org``
-or its registrable parent domain ``example.org``. The browser prevents a phishing site on an
-unrelated domain from requesting credentials for that RP ID.
+Sign up a new account with Flask and SQLite
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 
-PyWARP checks the page's *origin*, which includes the scheme, host and port. By default,
-it expects ``https://<rp_id>``. When the page uses a subdomain of the RP ID or a non-default
-port, include its full origin in ``expected_origins``.
+The `Flask app <https://github.com/pyauth/pywarp/blob/main/examples/flask/app.py>`_ lets you register a
+credential and use it to sign in. SQLite stores the credentials and pending challenges.
+From the repository root, create a session-signing secret, initialize SQLite, and start Flask::
+
+    export PYWARP_SECRET_KEY="$(python -c 'import secrets; print(secrets.token_hex(32))')"
+    flask --app examples/flask/app.py init-db
+    flask --app examples/flask/app.py run --cert=adhoc
+
+Open ``https://localhost:5000`` and accept the local development certificate. Enter an unused email,
+click **Register**, and follow the prompt on your device or security key. When the page says
+**Registered. You can now sign in.**, click **Sign in** with the same email and approve the prompt.
+The page reloads and shows **Signed in as** followed by your email.
+
+Here are the relevant parts of the app with the localhost settings filled in. The RP ID is the domain
+for which the authenticator creates a credential (here, ``localhost``). The origin includes the scheme,
+host and port (here, ``https://localhost:5000``). PyWARP checks the origin in the browser's response.
 
 .. code-block:: python
 
+    import os
     from secrets import token_urlsafe
 
-    from sqlalchemy import create_engine
+    from flask import Flask, request, session
+    from flask_sqlalchemy import SQLAlchemy
 
-    from pywarp import RelyingPartyManager, VerificationError
+    from pywarp import RelyingPartyManager
     from pywarp.sqlalchemy import SQLAlchemyBackend
 
-    engine = create_engine("sqlite:///passkeys.sqlite3")
-    backend = SQLAlchemyBackend(engine)
-    backend.metadata.create_all(engine)
+    app = Flask(__name__)
+    app.config.update(
+        SECRET_KEY=os.environ["PYWARP_SECRET_KEY"],
+        SQLALCHEMY_DATABASE_URI="sqlite:///pywarp.sqlite3",
+        SESSION_COOKIE_SECURE=True,
+    )
+    db = SQLAlchemy(app)
+    with app.app_context():
+        backend = SQLAlchemyBackend(db.engine)
     rp = RelyingPartyManager(
-        "Example",
-        rp_id="example.org",
-        expected_origins=["https://login.example.org:8443"],
+        "PyWARP Flask demo",
+        rp_id="localhost",
+        expected_origins=["https://localhost:5000"],
         credential_storage_backend=backend,
+        require_user_verification=True,
     )
 
-    def webauthn_session_id(session):
-        if "webauthn_session_id" not in session:
-            session["webauthn_session_id"] = token_urlsafe(32)
-        return session["webauthn_session_id"]
+    def browser_session():
+        return session.setdefault("browser", token_urlsafe(32))
 
-The start and finish handlers run on separate HTTP requests. Pass your framework's session
-to the helper on both requests. It reuses one ``session_id`` for the application session.
-PyWARP generates a fresh challenge for each ceremony and checks that the response belongs
-to the same session. It rejects expired or reused challenges. On ``VerificationError``, fail
-the request before changing login state.
+Each button makes two requests. The first asks PyWARP for options, including a fresh challenge.
+The `browser code <https://github.com/pyauth/pywarp/blob/main/examples/flask/templates/index.html>`_
+passes those options to the authenticator and sends the result back. Flask's signed session cookie
+lets both handlers pass the same ``session_id``. PyWARP checks that the challenge belongs to that
+session, is unexpired, and has not already been used.
 
-WebAuthn also defines an `authenticator session <https://www.w3.org/TR/webauthn-3/#authenticator-session>`_.
-That is the connection between the browser and the authenticator. Your application manages its own session.
+**Register** creates the account's first credential. The email is an account name in this demo.
+Its ``init-db`` command enforces one credential per email in SQLite so two public signups cannot
+claim the same account. The linked app also handles invalid input and database conflicts.
 
-The start handler returns a JSON-ready dictionary. Its Python type is
-``pywarp.RegistrationOptions`` or ``pywarp.AuthenticationOptions``. In the browser, pass those options to
-the appropriate function below and POST its result as JSON to the finish handler
-with the same session cookie and the framework's CSRF protection.
+.. code-block:: python
+
+    @app.post("/webauthn/register/options")
+    def start_registration():
+        email = request.get_json()["email"]
+        if backend.get_credential_ids_for_user(email):
+            return {"error": "This email is already registered."}, 409
+        return rp.start_registration(email, session_id=browser_session())
+
+    @app.post("/webauthn/register")
+    def finish_registration():
+        credential = request.get_json()
+        return rp.finish_registration(
+            credential, expected_email=credential["email"], session_id=browser_session()
+        )
+
+**Sign in** supplies the IDs of the account's credentials so a security key can find the right one.
+Only after PyWARP verifies the signed response does Flask record who is signed in.
+
+.. code-block:: python
+
+    @app.post("/webauthn/authenticate/options")
+    def start_authentication():
+        email = request.get_json()["email"]
+        ids = backend.get_credential_ids_for_user(email)
+        if not ids:
+            return {"error": "This email has no registered credential."}, 404
+        return rp.start_authentication(email, credential_ids=ids, session_id=browser_session())
+
+    @app.post("/webauthn/authenticate")
+    def finish_authentication():
+        identity = rp.finish_authentication(request.get_json(), session_id=browser_session())
+        session.clear()
+        session["email"] = identity["email"]
+        return identity
+
+Both finish methods return a ``CredentialIdentity`` dictionary. Its ``email`` identifies the account
+and its ``credential_id`` identifies the key that was just registered or used to sign in.
+
+Add passkeys to an existing application
+---------------------------------------
+
+Use a framework helper when your application already has accounts. A user signs in through your
+existing login before adding a first passkey in account settings. They can then sign in with that
+passkey or add another one. Each helper provides all four routes. `Configure the relying party`_
+for your site and give the manager to the helper. The one-key-per-email index belongs only in
+the public signup demo.
+
+Flask
+~~~~~
+
+Install the Flask extra with ``python -m pip install ".[flask]"`` and register the blueprint on your app.
+The blueprint keeps the browser session ID in Flask's signed session.
+
+.. code-block:: python
+
+    from flask import session
+    from pywarp.flask import create_blueprint
+
+    def enrollment_email():
+        # Our existing login stores the signed-in account's email in the session.
+        return session.get("email")
+
+    def login(identity):
+        session.clear()
+        session["email"] = identity["email"]
+
+    app.register_blueprint(create_blueprint(rp, enrollment_email=enrollment_email, on_sign_in=login))
+
+The blueprint reads the account from ``enrollment_email()`` on both registration requests.
+Send ``{}`` to ``/webauthn/register/options``, then the browser's ``credential.toJSON()`` to
+``/webauthn/register``. To sign in, send ``{"email": "user@example.org"}`` to
+``/webauthn/authenticate/options`` and the signed response to ``/webauthn/authenticate``.
+Both finish routes return the verified identity as JSON. If your application restricts which
+accounts may sign in, apply that policy in ``login`` before setting the session.
+
+FastAPI
+~~~~~~~
+
+**Add a passkey to an existing account**
+
+Mount ``create_router()`` in your FastAPI app. This example uses Starlette's ``SessionMiddleware``.
+If your app already uses it, reuse that session. Otherwise, set a signing secret shared by your workers::
+
+    python -m pip install ".[fastapi]" "SQLAlchemy>=2" itsdangerous
+    export PYWARP_SESSION_SECRET="$(python -c 'import secrets; print(secrets.token_hex(32))')"
+
+After your password login verifies a user, store their email in ``request.session["email"]``.
+The router reads it on both requests to add a passkey. After a successful passkey sign-in,
+the router gives your app the verified account so it can set the same session value.
+
+.. code-block:: python
+
+    import os
+    from secrets import token_urlsafe
+
+    from fastapi import HTTPException, Request, Response
+    from starlette.middleware.sessions import SessionMiddleware
+
+    from pywarp import CredentialIdentity
+    from pywarp.fastapi import create_router
+
+    # app is your FastAPI application. rp is configured for its HTTPS origin.
+    app.add_middleware(
+        SessionMiddleware,
+        secret_key=os.environ["PYWARP_SESSION_SECRET"],
+        https_only=True,
+        same_site="strict",
+    )
+
+    def get_session_id(request: Request) -> str:
+        return request.session.setdefault("webauthn_session_id", token_urlsafe(32))
+
+    def enrollment_email(request: Request) -> str:
+        email = request.session.get("email")
+        if not email:
+            raise HTTPException(403, "Sign in before adding a passkey.")
+        return email
+
+    def sign_in(identity: CredentialIdentity, *, request: Request, response: Response) -> None:
+        # Apply the same account checks here as in your password login.
+        request.session.clear()
+        request.session["email"] = identity["email"]
+
+    app.include_router(
+        create_router(
+            rp,
+            session_id=get_session_id,
+            enrollment_email=enrollment_email,
+            on_sign_in=sign_in,
+        ),
+        prefix="/webauthn",
+    )
+
+Call ``addPasskey()`` from the **Add passkey** button on the signed-in user's account page.
+The browser sends ``credential.toJSON()`` directly. The router gets the email from the signed session.
+The `standalone signup demo <Sign up a new account with the FastAPI demo_>`_ takes
+``{email, credential: credential.toJSON()}`` because the visitor is creating a new account.
+
+On the sign-in form, call ``signInWithPasskey(email)`` with the email the user entered.
+Serve both pages from the HTTPS origin configured on ``rp``.
 
 .. code-block:: javascript
 
-    async function createCredential(options) {
-        const publicKey = PublicKeyCredential.parseCreationOptionsFromJSON(options);
-        const credential = await navigator.credentials.create({publicKey});
-        return credential.toJSON();
+    async function post(path, body) {
+      const response = await fetch("/webauthn/" + path, {
+        method: "POST",
+        headers: {"Content-Type": "application/json"},
+        body: JSON.stringify(body)
+      });
+      if (!response.ok) throw new Error(await response.text());
+      return response.json();
     }
 
-    async function getAssertion(options) {
-        const publicKey = PublicKeyCredential.parseRequestOptionsFromJSON(options);
-        const credential = await navigator.credentials.get({publicKey});
-        return credential.toJSON();
+    async function addPasskey() {
+      const options = await post("register/options", {});
+      const publicKey = PublicKeyCredential.parseCreationOptionsFromJSON(options);
+      const credential = await navigator.credentials.create({publicKey});
+      return post("register", credential.toJSON());
     }
 
-Sign up and sign in with a passkey
+    async function signInWithPasskey(email) {
+      const options = await post("authenticate/options", {email});
+      const publicKey = PublicKeyCredential.parseRequestOptionsFromJSON(options);
+      const credential = await navigator.credentials.get({publicKey});
+      return post("authenticate", credential.toJSON());
+    }
+
+All three helpers support sign-in with *discoverable credentials*. The authenticator can find these
+by the site's domain alone. A *non-discoverable credential* needs your app to supply its credential ID.
+The helpers keep those IDs private when someone enters an email on the sign-in form.
+To supply the IDs once you know the account, see
+`Use a credential for multifactor or step-up authentication`_.
+
+Django
+~~~~~~
+
+Install the Django extra with ``python -m pip install ".[django]"``. The four JSON POST routes use
+Django's default user model, authentication middleware and sessions. Mount them in your URL configuration::
+
+    from django.urls import include, path
+    from pywarp.django import ceremony_urls
+
+    urlpatterns = [path("webauthn/", include(ceremony_urls(rp)))]
+
+To add a key, the signed-in browser posts to ``register/options``, creates the credential, and
+posts it to ``register``. Both views take the account from ``request.user.email``. PyWARP
+uses email to identify accounts, so the application must verify each email and keep it unique.
+Migrate or revoke enrolled credentials before assigning an old address to someone else.
+
+To sign in, POST ``{"email": "user@example.org"}`` to ``authenticate/options`` and the browser's
+signed response to ``authenticate``. After verification, the view looks up the Django user by email
+and calls ``django.contrib.auth.login()``. Send Django's CSRF token in the ``X-CSRFToken`` header
+on all four requests. If your application has its own enrollment or login policy, use the manager
+in your own views.
+
+Working with accounts and credentials
+-------------------------------------
+
+Show the credentials on an account
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 
-Your signup flow reserves a new account name and places it in
-``session["signup_email"]``. Enforce that reservation across competing signup
-requests. If the address is used for account recovery, verify mailbox ownership.
-Use the reserved account for both registration handlers.
-
-.. code-block:: python
-
-    def signup_options(session):
-        return rp.start_registration(
-            session["signup_email"], session_id=webauthn_session_id(session), require_user_verification=True
-        )
-
-    def complete_signup(credential, *, session):
-        return rp.finish_registration(
-            credential, expected_email=session["signup_email"], session_id=webauthn_session_id(session),
-            require_user_verification=True,
-        )
-
-Activate the reserved account after registration succeeds. PyWARP has stored the
-credential ID and public key for that account. The sign-in handlers below take the email
-entered on the sign-in form and rely on the authenticator to find a discoverable credential.
-PyWARP sets ``residentKey`` to ``"preferred"`` at registration. An authenticator can therefore
-create a non-discoverable credential, which needs its ID in the sign-in options.
-
-.. code-block:: python
-
-    def signin_options(email, *, session):
-        return rp.start_authentication(
-            email, session_id=webauthn_session_id(session), require_user_verification=True
-        )
-
-    def complete_signin(credential, *, session):
-        return rp.finish_authentication(
-            credential, session_id=webauthn_session_id(session), require_user_verification=True
-        )
-
-Both finish methods return a ``pywarp.CredentialIdentity`` dictionary describing the
-verified credential and its account. The ``email`` is the application's account name.
-The opaque ``user_handle`` stays the same across an account's credentials, and
+In the ``CredentialIdentity`` returned by the finish methods, the opaque ``user_handle`` stays the same across an account's credentials, and
 ``credential_id`` identifies one enrolled credential. The user handle and credential ID
 are unpadded base64url strings. ``public_key_algorithm``
 is the integer COSE algorithm ID for the credential's public key. PyWARP supplies
 the verified account handle even when the authenticator omits ``userHandle`` on
 sign-in. Check that the returned account is active before creating its login session.
-
-These sign-in options and the packaged Django, FastAPI and Flask sign-in routes omit
-``allowCredentials`` to keep the account's enrolled credential IDs private. A browser can
-select only a discoverable credential in this flow. The standalone demos send stored IDs
-for the email entered on the form so non-discoverable credentials work there too. Doing
-this before authentication can reveal whether an email is enrolled.
-
-For MFA or step-up, use an application route that obtains the account from the pending
-login or authenticated session. Pass its enrolled IDs in ``credential_ids``, bind the
-challenge to the pending action, and supply the expected account at completion, as in
-`Use a credential for multifactor or step-up authentication`_.
-
-Enroll another credential for a signed-in account
-~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 
 Authorize the account-settings action on **both** requests. Read the account
 from the signed-in session. PyWARP includes its enrolled credentials in the
@@ -194,16 +341,6 @@ browser's exclusion list and adds the new credential to that account. The option
 ``display_name`` in ``start_registration`` names the **account** in the browser's account
 picker. If users give individual credentials nicknames such as "Travel key", store the
 nickname in your application alongside the account and credential ID.
-
-.. code-block:: python
-
-    def add_key_options(session):
-        return rp.start_registration(session["email"], session_id=webauthn_session_id(session))
-
-    def complete_add_key(credential, *, session):
-        return rp.finish_registration(
-            credential, expected_email=session["email"], session_id=webauthn_session_id(session)
-        )
 
 Use a credential for multifactor or step-up authentication
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
@@ -216,6 +353,10 @@ password you checked. For a sensitive action, use the account in the signed-in s
 account's credential IDs to the browser so the authenticator can also find a non-discoverable credential.
 
 .. code-block:: python
+
+    from secrets import token_urlsafe
+
+    from pywarp import VerificationError
 
     def key_check_options(session, *, email, action_id):
         ids = backend.get_credential_ids_for_user(email)
@@ -246,22 +387,38 @@ A password-plus-key flow that only requires the user to touch the key for the se
 can omit ``require_user_verification`` on both calls.
 A requirement set on the manager or recorded at issuance still applies.
 
-ML-DSA credentials
-------------------
+Configure the relying party
+---------------------------
 
-PyWARP supports registration and sign-in with ML-DSA-44, ML-DSA-65 and ML-DSA-87
-(COSE algorithms ``-48``, ``-49`` and ``-50``). Registration appends the variants supported by the
-installed ``cryptography`` backend to ``pubKeyCredParams``, after the classical algorithms.
-To prefer ML-DSA when an authenticator supports both, move the desired entries to the front of
-that list before sending the options to the browser. OpenSSL builds require OpenSSL 3.5 or newer for ML-DSA.
+With SQLite, use SQLAlchemy to create the credential tables during database setup. Configure the
+manager with your own site's name, RP ID and origin::
 
-PyWARP reads the Algorithm Key Pair (AKP) from the attestation object, so registration also works when
-the browser's ``getPublicKey()`` returns ``null``. ML-DSA can sign both assertions and packed attestation
-statements. A packed attestation certificate can use a different algorithm from the credential it attests.
-Credential storage uses the same CBOR representation as other keys. Allow for up to 2,592 bytes of raw public
-key data and 4,627 bytes of raw signature data, plus WebAuthn framing and base64url encoding.
-See `RFC 9964 §5 <https://www.rfc-editor.org/rfc/rfc9964.html#section-5>`_ and the
-`WebAuthn public key accessor <https://www.w3.org/TR/webauthn-3/#sctn-public-key-easy>`_.
+    from sqlalchemy import create_engine
+    from pywarp import RelyingPartyManager
+    from pywarp.sqlalchemy import SQLAlchemyBackend
+
+    engine = create_engine("sqlite:///passkeys.sqlite3")
+    backend = SQLAlchemyBackend(engine)
+    backend.metadata.create_all(engine)
+    rp = RelyingPartyManager(
+        "Example",
+        rp_id="example.org",
+        expected_origins=["https://login.example.org:8443"],
+        credential_storage_backend=backend,
+        require_user_verification=True,
+    )
+
+The RP ID scopes a credential to a domain.
+For a page at ``https://login.example.org:8443``, the RP ID can be ``login.example.org``
+or its registrable parent domain ``example.org``. The browser prevents a phishing site on an
+unrelated domain from requesting credentials for that RP ID.
+
+PyWARP checks the page's *origin*, which includes the scheme, host and port. By default,
+it expects ``https://<rp_id>``. When the page uses a subdomain of the RP ID or a non-default
+port, include its full origin in ``expected_origins``.
+
+WebAuthn also defines an `authenticator session <https://www.w3.org/TR/webauthn-3/#authenticator-session>`_.
+That is the connection between the browser and the authenticator. Your application manages its own session.
 
 Storage backends
 ----------------
@@ -318,146 +475,52 @@ scheduled maintenance. To check a custom backend, use the
 The `SQLAlchemy test case <https://github.com/pyauth/pywarp/blob/main/test/test_sqlalchemy_backend.py>`_
 shows how to supply a fresh backend for each test.
 
-FastAPI
--------
+ML-DSA credentials
+------------------
 
-Install ``pywarp[fastapi]`` and mount the four POST routes with ``app.include_router()``.
-Use application dependencies to identify the browser session and authorize the account
-for both enrollment requests. On successful sign-in, the router calls
-``on_sign_in(identity, request=request, response=response)`` with the verified ``CredentialIdentity``.
+PyWARP supports registration and sign-in with ML-DSA-44, ML-DSA-65 and ML-DSA-87
+(COSE algorithms ``-48``, ``-49`` and ``-50``). Registration appends the variants supported by the
+installed ``cryptography`` backend to ``pubKeyCredParams``, after the classical algorithms.
+To prefer ML-DSA when an authenticator supports both, move the desired entries to the front of
+that list before sending the options to the browser. OpenSSL builds require OpenSSL 3.5 or newer for ML-DSA.
 
-.. code-block:: python
+PyWARP reads the Algorithm Key Pair (AKP) from the attestation object, so registration also works when
+the browser's ``getPublicKey()`` returns ``null``. ML-DSA can sign both assertions and packed attestation
+statements. A packed attestation certificate can use a different algorithm from the credential it attests.
+Credential storage uses the same CBOR representation as other keys. Allow for up to 2,592 bytes of raw public
+key data and 4,627 bytes of raw signature data, plus WebAuthn framing and base64url encoding.
+See `RFC 9964 §5 <https://www.rfc-editor.org/rfc/rfc9964.html#section-5>`_ and the
+`WebAuthn public key accessor <https://www.w3.org/TR/webauthn-3/#sctn-public-key-easy>`_.
 
-    from pywarp.fastapi import create_router
+Standalone demos and deployment
+-------------------------------
 
-    app.include_router(
-        create_router(rp, session_id=get_session_id, enrollment_email=require_account, on_sign_in=start_login),
-        prefix="/webauthn",
-    )
-
-* POST ``/webauthn/register/options`` to get creation options for the authorized account.
-  Send the browser's ``credential.toJSON()`` to ``/webauthn/register``. Both finish routes return a ``CredentialIdentity`` as JSON.
-* POST ``{"email": "user@example.org"}`` to ``/webauthn/authenticate/options`` to get request options.
-  Send ``credential.toJSON()`` to ``/webauthn/authenticate``. The sign-in callback receives the verified credential and account.
-
-The sign-in callback runs synchronously. Applications that need an async login handler can
-call ``rp.finish_authentication()`` in their own route and use the returned ``CredentialIdentity``.
-
-The ``examples/fastapi`` app uses SQLite and a signed session cookie. From a checkout,
-start it with a trusted localhost TLS certificate and a session signing secret::
-
-    python -m pip install ".[fastapi]" -r examples/fastapi/requirements.txt
-    export PYWARP_SESSION_SECRET="$(openssl rand -hex 32)"
-    uvicorn --app-dir examples/fastapi app:create_app --factory --port 8443 \
-        --ssl-certfile cert.pem --ssl-keyfile key.pem
-
-Open ``https://localhost:8443``, enter an email as your account identifier, and select
-**Register**. Follow the prompt to create a credential using a CTAP2/FIDO2 YubiKey with a PIN
-or a Mac with Touch ID. Select **Sign in** with the same email and approve the authenticator
-prompt. The demo sends the registered credential ID to the browser so security keys can
-sign in with a non-discoverable credential. Its SQLite database accepts one credential
-per email. After sign-in, the demo records the verified email in its signed session cookie. For deployment, set
-``PYWARP_ORIGIN`` to the public HTTPS origin.
-
-Flask integration
------------------
-
-Install ``pywarp[flask]`` for the WebAuthn blueprint. Pass a relying party
-configured with your storage backend. If your app uses Flask-SQLAlchemy, build
-``SQLAlchemyBackend`` with the engine from the app's context.
-
-.. code-block:: python
-
-    from flask import session
-
-    from pywarp import RelyingPartyManager
-    from pywarp.flask import create_blueprint
-    from pywarp.sqlalchemy import SQLAlchemyBackend
-
-    # app and db are the application's Flask and Flask-SQLAlchemy instances.
-    with app.app_context():
-        backend = SQLAlchemyBackend(db.engine)
-    rp = RelyingPartyManager(
-        "Example", rp_id="example.org", credential_storage_backend=backend, require_user_verification=True
-    )
-
-    def enrollment_email():
-        # Set by the application's existing account-authorization flow.
-        return session.get("authorized_enrollment_email")
-
-    def login(identity):
-        session.clear()
-        session["email"] = identity["email"]
-
-    app.register_blueprint(create_blueprint(rp, enrollment_email=enrollment_email, on_sign_in=login))
-
-During database setup, call ``backend.metadata.create_all(db.engine)`` inside an
-app context or include the metadata in your migrations. Configure Flask's
-``SECRET_KEY`` and serve the app over HTTPS. By default, the blueprint binds
-each challenge to a random identifier in the Flask session.
-
-All four routes accept JSON POST requests. Send ``{}`` to
-``/webauthn/register/options`` and the browser's ``credential.toJSON()`` to
-``/webauthn/register``. Both routes obtain the authorized account from
-``enrollment_email()``. To sign in, send ``{"email": "user@example.org"}`` to
-``/webauthn/authenticate/options`` and the resulting credential to
-``/webauthn/authenticate``. After verification, ``on_sign_in(identity)``
-establishes the application's login session. If your application restricts
-which accounts may sign in, check that policy in the callback and call
-``abort(403)`` to deny access. Both finish routes return the identity as JSON.
-
-WebAuthn verification failures return HTTP 400 with
-``{"error": "WebAuthn verification failed"}``. Flask handles HTTP errors from the routes
-and the application's callbacks using the application's error handlers.
-
-Example Flask app
------------------
-
-The app in ``examples/flask`` lets anyone sign up with an email address and a WebAuthn
-credential. It requires authenticator user verification for both registration and sign-in.
-The email serves as an account name. The demo creates a unique index on the credential table's email
-column so only the first signup succeeds. At login, it supplies the stored credential ID to the browser so both
-USB security keys and built-in authenticators such as the one on a Mac can find the credential.
-
-From a source checkout, initialize the database and start a local HTTPS server::
-
-    python -m pip install ".[flask]" "Flask-SQLAlchemy>=3.1.0"
-    export PYWARP_SECRET_KEY="$(python -c 'import secrets; print(secrets.token_hex(32))')"
-    flask --app examples/flask/app.py init-db
-    flask --app examples/flask/app.py run --cert=adhoc
-
-Visit ``https://localhost:5000`` with a browser that supports WebAuthn JSON methods and accept the development
-certificate. Enter your email and select **Register**. Follow the browser prompt to use a
-FIDO2 YubiKey with a PIN or a Mac with Touch ID. Then select **Sign in**, enter the same
-email and approve the prompt to use the enrolled credential.
+Deploy the Flask demo
+~~~~~~~~~~~~~~~~~~~~~
 
 For deployment on Unix, install ``gunicorn``, set ``PYWARP_ORIGIN`` to the public HTTPS origin, and configure
 ``PYWARP_SECRET_KEY`` with a persistent session-signing secret shared by the workers.
 For an external database, configure ``PYWARP_DATABASE_URL``, install its driver, then run the same ``init-db`` command.
 Serve the app behind an HTTPS reverse proxy with ``gunicorn --chdir examples/flask 'app:create_app()'``.
 
-Django
-------
+Sign up a new account with the FastAPI demo
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 
-Install ``pywarp[django]`` to use the four JSON POST routes with Django's default user model,
-authentication middleware and sessions. Given the relying party configured above, mount them in
-your URL configuration::
+The `FastAPI demo <https://github.com/pyauth/pywarp/tree/main/examples/fastapi>`__ registers one
+credential for a new email. Its sign-in form supplies the enrolled credential ID so a key that needs
+its ID can work here too. Returning IDs to someone who enters an email can reveal which accounts have
+enrolled.
 
-    from django.urls import include, path
-    from pywarp.django import ceremony_urls
+From the repository root, start the demo with a trusted localhost certificate and its private key::
 
-    urlpatterns = [path("webauthn/", include(ceremony_urls(rp)))]
+    python -m pip install ".[fastapi]" -r examples/fastapi/requirements.txt
+    export PYWARP_SESSION_SECRET="$(python -c 'import secrets; print(secrets.token_hex(32))')"
+    uvicorn --app-dir examples/fastapi app:create_app --factory --port 8443 \
+        --ssl-certfile cert.pem --ssl-keyfile key.pem
 
-To add a key, the signed-in browser posts to ``register/options``, creates the credential, and
-posts it to ``register``. Both views take the account from ``request.user.email``. PyWARP
-uses email to identify accounts, so the application must verify each email and keep it unique.
-Migrate or revoke enrolled credentials before assigning an old address to someone else.
-
-To sign in, POST ``{"email": "user@example.org"}`` to ``authenticate/options`` and the browser's
-signed response to ``authenticate``. After verification, the view looks up the Django user by email
-and calls ``django.contrib.auth.login()``. Send Django's CSRF token in the ``X-CSRFToken`` header
-on all four requests. If your application has its own enrollment or login policy, use the manager
-in your own views.
+Open ``https://localhost:8443``, enter an unused email, click **Register** and approve the prompt.
+Click **Sign in** with the same email. The demo records the verified account in its signed session.
+For deployment, set ``PYWARP_ORIGIN`` to the public HTTPS origin.
 
 Deploying the Django example
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~
@@ -486,6 +549,12 @@ Select **Sign in** and enter the same email.
 The server sends the registered credential IDs to the browser so a roaming security key also
 works in a fresh browser session. Each ceremony requests and checks user verification. The email
 serves as an account name. Mailbox verification is a separate application policy.
+
+Installation dependencies
+~~~~~~~~~~~~~~~~~~~~~~~~~
+
+PyWARP depends on `cryptography <https://github.com/pyca/cryptography>`_, which in turn requires OpenSSL and CFFI. See
+the `cryptography installation docs <https://cryptography.io/en/latest/installation/>`_ for more details.
 
 Authors
 -------

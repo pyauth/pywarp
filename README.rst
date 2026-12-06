@@ -64,7 +64,7 @@ the `cryptography installation docs <https://cryptography.io/en/latest/installat
 Using PyWARP
 ------------
 
-This Flask app lets a signed-in user add a passkey to their account and use it the next time
+The following Flask app lets a signed-in user add a passkey to their account and use it the next time
 they sign in. It uses SQLite to store credentials and challenges. The example dependencies are
 available with ``pip install "pywarp[flask]" "SQLAlchemy>=2"``.
 
@@ -138,7 +138,8 @@ Both finish methods return a ``CredentialIdentity`` dictionary. Its ``email`` id
 account and its ``credential_id`` identifies the credential. The sign-in route uses the verified
 email to establish the Flask login session.
 
-See `Flask integration`_ to add the PyWARP blueprint to your app, or `Example Flask app`_ to run the SQLite demo.
+See `Flask integration`_ to add the PyWARP blueprint to your app, or `Example Flask app`_ to run the
+complete Flask demo with a basic HTML frontend to call the routes above.
 
 ML-DSA credentials
 ------------------

@@ -134,6 +134,8 @@ Both finish methods return a ``CredentialIdentity`` dictionary. Its ``email`` id
 account and its ``credential_id`` identifies the credential. The sign-in route uses the verified
 email to establish the Flask login session.
 
+See `Flask integration`_ to add the PyWARP blueprint to your app, or `Example Flask app`_ to run the SQLite demo.
+
 ML-DSA credentials
 ------------------
 

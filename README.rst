@@ -436,14 +436,6 @@ For deployment on Unix, install ``gunicorn``, set ``PYWARP_ORIGIN`` to the publi
 For an external database, configure ``PYWARP_DATABASE_URL``, install its driver, then run the same ``init-db`` command.
 Serve the app behind an HTTPS reverse proxy with ``gunicorn --chdir examples/flask 'app:create_app()'``.
 
-Building the documentation
---------------------------
-
-From a checkout, install the documentation dependencies and build the HTML site::
-
-    python -m pip install ".[docs]"
-    make docs
-
 Django
 ------
 
